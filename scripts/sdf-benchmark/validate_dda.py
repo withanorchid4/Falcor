@@ -1,11 +1,11 @@
 """Check GPU DDA against independent ray/occupied-box intersections, not a CPU DDA."""
 import json
 import argparse
-from hdda import build_hierarchy, build_packed_hierarchy
+from traversal_schemes import SCHEMES
+from traversal_schemes.common import BuildContext, compile_scheme
 from pathlib import Path
 import numpy as np
 import wgpu
-from compare_enhanced import specialize_shader
 
 
 def reference(occupancy,origins,directions,lo,cell):
@@ -28,17 +28,28 @@ def reference(occupancy,origins,directions,lo,cell):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--hdda',action='store_true');p.add_argument('--packed-hdda',action='store_true');p.add_argument('--absolute-times',action='store_true');p.add_argument('--packed-full-levels',action='store_true');p.add_argument('--grid-size',type=int,nargs=3);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--scheme',choices=list(SCHEMES));p.add_argument('--hdda',action='store_true');p.add_argument('--packed-hdda',action='store_true');p.add_argument('--absolute-times',action='store_true');p.add_argument('--fast-hdda',action='store_true');p.add_argument('--packed-full-levels',action='store_true');p.add_argument('--grid-size',type=int,nargs=3);a=p.parse_args()
+    if a.scheme:
+        if a.hdda or a.packed_hdda or a.fast_hdda:
+            p.error('--scheme cannot be combined with legacy scheme flags')
+        if a.packed_full_levels and a.scheme!='hdda-packed':
+            p.error('--packed-full-levels applies only to hdda-packed')
+        a.hdda=a.scheme!='dda';a.packed_hdda=a.scheme in ('hdda-packed','fast-hdda');a.fast_hdda=a.scheme=='fast-hdda'
+    if a.fast_hdda and a.packed_full_levels: p.error('FastHDDA uses compact levels')
+    if a.fast_hdda: a.packed_hdda=True
     if a.packed_full_levels: a.packed_hdda=True
     if a.packed_hdda: a.hdda=True
+    scheme_name=a.scheme or ('fast-hdda' if a.fast_hdda else 'hdda-packed' if a.packed_hdda else 'hdda' if a.hdda else 'dda')
+    extended_cases=a.hdda or a.scheme is not None
+    if a.absolute_times and scheme_name!='dda': p.error('--absolute-times applies only to dda')
     adapter=next(x for x in wgpu.gpu.enumerate_adapters_sync() if '5070' in str(x.info))
     device=adapter.request_device_sync(required_features=['timestamp-query'])
-    dims=np.array(a.grid_size if a.grid_size is not None else ([73,17,9] if a.hdda else [7,5,6]));nx,ny,nz=map(int,dims)
+    dims=np.array(a.grid_size if a.grid_size is not None else ([73,17,9] if extended_cases else [7,5,6]));nx,ny,nz=map(int,dims)
     if np.any(dims<1): p.error("Grid dimensions must be positive")
     lo=np.zeros(3);cell=1.0
     rng=np.random.default_rng(20261124)
-    origins=rng.uniform(-3,dims+3 if a.hdda else 9,(4096,3));directions=rng.normal(size=(4096,3))
-    boundary_origins=([[0,0,0],[7.5,7.5,7.5],[63.5,8,3],[-.5,8,3],[-1,-1,-1],[72,16,8]] if a.hdda else [[0,0,0],[.5,.5,.5],[6.5,2,3],[-.5,2,3],[-1,-1,-1],[10,10,10]])
+    origins=rng.uniform(-3,dims+3 if extended_cases else 9,(4096,3));directions=rng.normal(size=(4096,3))
+    boundary_origins=([[0,0,0],[7.5,7.5,7.5],[63.5,8,3],[-.5,8,3],[-1,-1,-1],[72,16,8]] if extended_cases else [[0,0,0],[.5,.5,.5],[6.5,2,3],[-.5,2,3],[-1,-1,-1],[10,10,10]])
     origins=np.concatenate((origins,boundary_origins*8))
     explicit=np.array([[1,0,0],[-1,0,0],[0,1,0],[0,0,-1],[1,1,1],[-1,-1,-1],[1,1,0],[0,1,1]],float)
     directions=np.concatenate((directions,np.repeat(explicit,6,axis=0)))
@@ -50,10 +61,9 @@ def main():
     sparse=(rng.random((nz,ny,nx))<.2).astype(np.uint32)
     single=np.zeros_like(sparse);single[min(2,nz-1),min(2,ny-1),min(3,nx-1)]=1
     cases={'empty':np.zeros_like(sparse),'solid':np.ones_like(sparse),'single':single,'random':sparse}
-    if a.hdda:
+    if extended_cases:
         distant=np.zeros_like(sparse);distant[-1,-1,-1]=1
         cases.update(distant=distant,very_sparse=(rng.random(sparse.shape)<.002).astype(np.uint32))
-    shader_path=Path(__file__).with_name('trace_hdda_packed.wgsl' if a.packed_hdda else 'trace_hdda.wgsl' if a.hdda else 'trace_dda.wgsl')
     rows=[]
     for name,occupancy in cases.items():
         expected=reference(occupancy,origins.astype(float),directions.astype(float),lo,cell)
@@ -65,10 +75,10 @@ def main():
             else:data=occupancy.ravel()
             constants=dict(NX=nx,NY=ny,NZ=nz,WIDTH=8,HEIGHT=8,RAY_COUNT=len(origins),BITSET=str(bitset).lower(),CELL='1.0',LO='0.0,0.0,0.0')
             occ=device.create_buffer_with_data(data=data,usage=wgpu.BufferUsage.STORAGE)
-            hierarchy=None
+            context=BuildContext(device,dict(buffer=occ,bitset=bitset,bytes=data.nbytes),dims,repeats=1,packed_full_levels=a.packed_full_levels)
+            storage=SCHEMES[scheme_name].prepare(context)
             if a.hdda:
-                hierarchy,extra,meta=(build_packed_hierarchy if a.packed_hdda else build_hierarchy)(device,dict(buffer=occ,bitset=bitset),dims,repeats=1,**(dict(full_levels=a.packed_full_levels) if a.packed_hdda else {}))
-                constants.update(extra)
+                hierarchy=storage.buffers[3];meta=storage.report
                 raw=np.frombuffer(device.queue.read_buffer(hierarchy),np.uint32)
                 current=occupancy
                 if a.packed_hdda:
@@ -98,15 +108,11 @@ def main():
                         start+=reduced.size;current=reduced
                         if start==len(raw): break
             constants['ABSOLUTE_TIMES']=str(a.absolute_times).lower()
-            module=device.create_shader_module(code=specialize_shader(shader_path.read_text(),constants))
-            pipeline=device.create_compute_pipeline(layout='auto',compute={'module':module,'entry_point':'test_main'})
             inputs=device.create_buffer_with_data(data=rays,usage=wgpu.BufferUsage.STORAGE)
-            result=device.create_buffer(size=len(origins)*16,usage=wgpu.BufferUsage.STORAGE|wgpu.BufferUsage.COPY_SRC)
-            entries=[
-                {'binding':0,'resource':{'buffer':occ}}, {'binding':1,'resource':{'buffer':result}}, {'binding':2,'resource':{'buffer':inputs}}]
-            if a.packed_hdda: entries=[e for e in entries if e['binding']!=0]
-            if a.hdda: entries.append({'binding':3,'resource':{'buffer':hierarchy}})
-            group=device.create_bind_group(layout=pipeline.get_bind_group_layout(0),entries=entries)
+            mode=compile_scheme(context,SCHEMES[scheme_name],constants,entry_point='test_main',inputs=inputs,result_count=len(origins))
+            pipeline=mode['pipeline'];result=mode['result'];group=mode['group']
+            expected_storage='occupancy' if scheme_name=='dda' else 'binary' if scheme_name=='hdda' else 'packed-full' if a.packed_full_levels else 'packed-compact'
+            assert list(context.cache)==[expected_storage], 'A peer scheme built an unrelated structure'
             encoder=device.create_command_encoder();compute=encoder.begin_compute_pass()
             compute.set_pipeline(pipeline);compute.set_bind_group(0,group);compute.dispatch_workgroups((len(origins)+63)//64);compute.end()
             device.queue.submit([encoder.finish()])
@@ -119,12 +125,13 @@ def main():
             assert np.all(error<2e-4),'DDA entry depth differs from independent box intersections'
             assert not np.any(pixel[:,3]),'DDA exceeded its traversal bound'
             rows.append(dict(case=name,bitset=bitset,rays=len(origins),hits=int(hit.sum()),max_depth_error=float(error.max()) if len(error) else 0.0))
-    out=Path(__file__).resolve().parents[2]/('build/hdda-packed-comparison/validation.json' if a.packed_hdda else 'build/hdda-comparison/validation.json' if a.hdda else ('build/hdda-comparison/absolute-dda-validation.json' if a.absolute_times else 'build/dda-comparison/validation.json'))
+    out=Path(__file__).resolve().parents[2]/('build/fast-hdda-comparison/validation.json' if a.fast_hdda else 'build/hdda-packed-comparison/validation.json' if a.packed_hdda else 'build/hdda-comparison/validation.json' if a.hdda else ('build/hdda-comparison/absolute-dda-validation.json' if a.absolute_times else 'build/dda-comparison/validation.json'))
+    if a.scheme: out=Path(__file__).resolve().parents[2]/'build/traversal-validation'/scheme_name/'validation.json'
     if a.packed_full_levels: out=out.parent/'full-levels'/out.name
     if a.grid_size is not None: out=out.with_name('validation-'+ 'x'.join(map(str,dims))+'.json')
     out.parent.mkdir(parents=True,exist_ok=True)
-    out.write_text(json.dumps(dict(passed=True,dimensions=dims.tolist(),reference='Independent occupied-cell AABB intersections',cases=rows),indent=2))
-    print(f'Passed {len(rows)} GPU {"HDDA" if a.hdda else "DDA"} cases, {len(origins)} rays each. {out}')
+    out.write_text(json.dumps(dict(passed=True,scheme=scheme_name,built_storage_keys=list(context.cache),dimensions=dims.tolist(),reference='Independent occupied-cell AABB intersections',cases=rows),indent=2))
+    print(f'Passed {len(rows)} GPU {scheme_name} cases, {len(origins)} rays each. {out}')
 
 
 if __name__=='__main__':main()

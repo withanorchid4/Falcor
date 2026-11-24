@@ -1,4 +1,12 @@
-# Sponza basic sphere-tracing benchmark
+# SDF and voxel traversal experiments
+
+The four voxel traversal peers now use `benchmark_traversal.py --scheme`:
+`dda`, `hdda`, `hdda-packed`, and `fast-hdda`. Select one, any subset, or `all`;
+only requested traversal structures/pipelines are prepared. Add `--with-sdf`
+to include SDF controls. See [independent traversal schemes](TRAVERSAL.md).
+Historical `compare_enhanced.py --include-*` commands below remain supported.
+The post-refactor two-scene performance and pixel regression results are in
+[遍历方案整理回归实验报告](../../实验报告/1125.遍历方案整理回归实验报告.md).
 
 Current experiments classify grids by world-space cell size (0.2, 0.4, 0.8, 1.6),
 with full scene AABB coverage. Use `--cell-size`; the default is 0.2. Explicit
@@ -168,3 +176,24 @@ camera cascades or temporal hit caching.
 
 See [the packed-layout report](../../实验报告/HDDA块打包优化实验报告.md) for the 16
 runs, memory savings and mixed performance results.
+
+
+## Once Human-style FastHDDA flow
+
+`--include-fast-hdda` adds a sixth mode on the exact same block-packed GPU
+occupancy buffer. All hierarchy levels share boundary stepping and retain
+per-level exit times. This is a flow adaptation of the GDC 2025 Once Human
+slides 123/128, with the existing 64/8/4/1 topology and robust float boundaries;
+it is not an exact reproduction of the slide epsilon or hierarchy layout.
+Level-dependent packed occupancy queries are still present.
+
+```powershell
+.\.venv-sdf\Scripts\python.exe scripts/sdf-benchmark/compare_enhanced.py --scene emerald-square --cell-size 0.2 --include-fast-hdda
+.\.venv-sdf\Scripts\python.exe scripts/sdf-benchmark/validate_dda.py --fast-hdda --grid-size 17 3 5
+```
+
+Outputs use `build/fast-hdda-comparison/`; add `--dda-only` to omit SDF/JFA and
+write to `build/fast-hdda-only/`. FastHDDA cannot be combined with
+`--packed-full-levels`. The first port is slower than the packed baseline in
+all eight runs, despite identical hit/depth results and mean iteration counts.
+See [the FastHDDA report](../../实验报告/FastHDDA接入实验报告.md).

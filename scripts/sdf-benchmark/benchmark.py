@@ -20,7 +20,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--resolution', type=int, default=256, help='Cells along longest scene axis')
+    grid_options=parser.add_mutually_exclusive_group()
+    grid_options.add_argument('--resolution', type=int, default=None, help='Legacy longest-axis cell count')
+    grid_options.add_argument('--cell-size',type=float,default=None,help='World-space cell size, default 0.2')
     parser.add_argument('--width', type=int, default=1280)
     parser.add_argument('--height', type=int, default=720)
     parser.add_argument('--frames', type=int, default=100)
@@ -29,14 +31,17 @@ def main():
     parser.add_argument('--tracer',choices=('conservative','godot'),default=None,
                         help='JFA defaults to godot; CPU defaults to conservative')
     args = parser.parse_args()
+    if args.cell_size is None and args.resolution is None: args.cell_size=.2
+    if args.cell_size is not None and (not np.isfinite(args.cell_size) or args.cell_size<=0):
+        parser.error('Cell size must be finite and positive')
     args.tracer = args.tracer or ('godot' if args.generator == 'jfa' else 'conservative')
     if args.tracer=='godot' and args.generator!='jfa':
         parser.error('The Godot R8 encoding requires --generator jfa')
     godot = args.tracer=='godot'
-    if min(args.resolution, args.width, args.height, args.frames, args.generation_repeats) < 1:
+    if (args.resolution is not None and args.resolution<1) or min(args.width, args.height, args.frames, args.generation_repeats) < 1:
         parser.error('All numeric arguments must be positive')
     folder = 'build/sdf-jfa-godot-benchmark' if godot else ('build/sdf-jfa-benchmark' if args.generator == 'jfa' else 'build/sdf-benchmark')
-    out = ROOT / folder / str(args.resolution)
+    out = ROOT / folder / (f'cell-{args.cell_size:g}' if args.cell_size is not None else str(args.resolution))
     out.mkdir(parents=True, exist_ok=True)
     asset = ROOT / 'media/Sponza/Sponza.gltf'
     mesh = trimesh.load_scene(asset, process=False).to_mesh()
@@ -44,9 +49,12 @@ def main():
     faces = np.asarray(mesh.faces, dtype=np.uint32)
     scene = o3d.t.geometry.RaycastingScene()
     scene.add_triangles(o3d.core.Tensor(vertices), o3d.core.Tensor(faces))
-    cell = float(np.ptp(vertices, axis=0).max() / args.resolution)
+    cell = args.cell_size if args.cell_size is not None else float(np.ptp(vertices, axis=0).max() / args.resolution)
     lo = vertices.min(axis=0) - 3 * cell
     dims = np.ceil((vertices.max(axis=0) + 3 * cell - lo) / cell).astype(int) + 1
+    hi=lo+(dims-1)*cell
+    covers=bool(np.all(lo<=vertices.min(axis=0)) and np.all(hi>=vertices.max(axis=0)))
+    assert covers,'Distance field must cover the entire scene AABB'
     nx, ny, nz = map(int, dims)
     # A shell wider than the interpolation error keeps thin/open surfaces visible.
     shell = cell * np.sqrt(3)
@@ -144,6 +152,9 @@ def main():
     report['step_factor'] = 1.0 if godot else 1/np.sqrt(3)
     report['hit_threshold_cells'] = .05
     report['field_mib'] = int(np.prod(dims))*(1 if godot else 4)/2**20
+    report.update(grid_classification='world_cell_size' if args.cell_size is not None else 'legacy_longest_axis_cells',
+        scene_bounds=[vertices.min(axis=0).tolist(),vertices.max(axis=0).tolist()],
+        field_bounds=[lo.tolist(),hi.tolist()],covers_scene_aabb=covers)
     (out/'report.json').write_text(json.dumps(report,indent=2))
     display = {k:v for k,v in report.items() if k!='gpu_ms_samples'}
     if generation:

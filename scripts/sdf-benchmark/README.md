@@ -1,10 +1,38 @@
 # Sponza basic sphere-tracing benchmark
 
+Current experiments classify grids by world-space cell size (0.2, 0.4, 0.8, 1.6),
+with full scene AABB coverage. Use `--cell-size`; the default is 0.2. Explicit
+`--resolution` remains supported only to reproduce the historical tables below.
+The updated two-scene measurements are in
+[实验报告](../../实验报告/SDF光线追踪实验报告.md).
+
+The DDA baseline directly reuses the same GPU voxelization and occupancy buffer:
+
+```powershell
+# DDA only: no distance texture, seed buffers or JFA passes.
+.\.venv-sdf\Scripts\python.exe scripts/sdf-benchmark/compare_enhanced.py --scene sponza --cell-size 0.2 --dda-only
+# Paired comparison: ordinary SDF, enhanced SDF (omega=1.2), and DDA.
+.\.venv-sdf\Scripts\python.exe scripts/sdf-benchmark/compare_enhanced.py --scene emerald-square --cell-size 0.2 --include-dda
+# Independent ray/voxel-box correctness checks, including axis-parallel rays.
+.\.venv-sdf\Scripts\python.exe scripts/sdf-benchmark/validate_dda.py
+```
+
+DDA returns entry into the first occupied voxel box. It does not interpolate SDF
+values or perform voxel-local surface solving. The shader follows the tied-axis
+stepping in Falcor's `Source/Falcor/Scene/SDFs/SparseBrickSet/SDFSBS.slang`, with
+explicit zero-direction handling. Voxel centers/sizes and the full scene coverage
+are shared with SDF. Unlike SDF's 512 evaluation cap, the DDA traversal bound is
+`NX+NY+NZ+3`, enough to cross the grid without an artificial 512-cell cutoff.
+There is no hierarchy or empty-space skipping. DDA-only results go to
+`build/dda-only/`; joint comparisons go to `build/dda-comparison/`.
+See [DDA实验报告](../../实验报告/DDA光线步进实验报告.md) for measured results.
+
 For GPU voxelization + JFA generation and separate generation/tracing timings,
 see [JFA.md](JFA.md). The original CPU-generated baseline below remains available
 using `--generator cpu` (the default).
 The current JFA trace profile matches Godot's R8 encoding, hardware trilinear
 sampling and distance-sized steps, without cascades: see [GODOT.md](GODOT.md).
+For the 2014 Enhanced Sphere Tracing paired comparison, see [ENHANCED.md](ENHANCED.md).
 
 This standalone experiment lives in the RayTracing checkout and loads the same
 `media/Sponza/Sponza.gltf`, camera position, target, and vertical FOV as

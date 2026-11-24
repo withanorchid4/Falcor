@@ -3,3 +3,4 @@ trimesh==5.2.2
 open3d==0.20.0
 wgpu==0.33.0
 pillow==13.0.0
+assimp_py==1.2.0

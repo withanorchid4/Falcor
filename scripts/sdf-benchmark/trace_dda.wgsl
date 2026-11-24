@@ -9,6 +9,8 @@ const NX:u32=$NXu; const NY:u32=$NYu; const NZ:u32=$NZu;
 const WIDTH:u32=$WIDTHu; const HEIGHT:u32=$HEIGHTu;
 const RAY_COUNT:u32=$RAY_COUNTu;
 const BITSET:bool=$BITSET;
+// Preserve the original incremental benchmark; absolute times are a validation control.
+const ABSOLUTE_TIMES:bool=$ABSOLUTE_TIMES;
 const CELL:f32=$CELL;
 const LO:vec3<f32>=vec3<f32>($LO);
 // The shared voxelizer defines integer coordinates as voxel centers.
@@ -33,7 +35,9 @@ fn traverse(origin:vec3<f32>,dir:vec3<f32>)->vec4<f32> {
         }
     }
     if(t>=end) {return vec4<f32>(0);}
-    let q=(origin+dir*t-LO)/CELL+0.5;
+    let grid_origin=(origin-LO)/CELL+0.5;
+    var q=(origin+dir*t-LO)/CELL+0.5;
+    if(ABSOLUTE_TIMES) {q=grid_origin+(dir/CELL)*t;}
     var voxel=vec3<i32>(floor(q));
     var signs=vec3<i32>(0);var next=vec3<f32>(1e30);var delta=vec3<f32>(0);
     for(var a=0u;a<3u;a++) {
@@ -43,9 +47,11 @@ fn traverse(origin:vec3<f32>,dir:vec3<f32>)->vec4<f32> {
         if(dir[a]>0.0) {
             signs[a]=1;delta[a]=CELL/dir[a];
             next[a]=t+(f32(voxel[a]+1)-q[a])*delta[a];
+            if(ABSOLUTE_TIMES) {next[a]=(f32(voxel[a]+1)-grid_origin[a])*delta[a];}
         } else if(dir[a]<0.0) {
             signs[a]=-1;delta[a]=-CELL/dir[a];
             next[a]=t+(q[a]-f32(voxel[a]))*delta[a];
+            if(ABSOLUTE_TIMES) {next[a]=(grid_origin[a]-f32(voxel[a]))*delta[a];}
         }
     }
     var visits=0u;var hit=0.0;
@@ -56,7 +62,11 @@ fn traverse(origin:vec3<f32>,dir:vec3<f32>)->vec4<f32> {
         // Ties cross all tied axes: don't visit cells touched only at an edge.
         let mask=vec3<i32>(select(vec3<u32>(0),vec3<u32>(1),next<=vec3<f32>(closest)));
         voxel+=mask*signs;
-        next+=vec3<f32>(mask)*delta;
+        if(ABSOLUTE_TIMES) {
+            let boundary=vec3<f32>(voxel+max(signs,vec3<i32>(0)));
+            let absolute=(boundary-grid_origin)*vec3<f32>(signs)*delta;
+            next=select(next,absolute,mask!=vec3<i32>(0));
+        } else {next+=vec3<f32>(mask)*delta;}
         t=closest;
     }
     let exhausted=visits>=MAX_VISITS && hit==0.0 && t<end;

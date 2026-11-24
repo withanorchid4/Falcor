@@ -117,3 +117,54 @@ disagreement was 0.0660%. Results are in `build/sdf-benchmark/1024/report.json`.
 
 The tracer is an original basic implementation; no enhanced sphere-tracing source
 was copied. The existing Sponza asset license remains in `media/Sponza/`.
+
+
+## HDDA comparison
+
+`compare_enhanced.py --include-hdda` compares ordinary SDF, omega-1.2 SDF,
+original DDA and HDDA on the same GPU voxelization. The HDDA traversal adapts
+[NanoVDB HDDA](https://github.com/AcademySoftwareFoundation/openvdb/blob/master/nanovdb/nanovdb/math/HDDA.h)
+to a GPU-built dense OR hierarchy with 2/4/8/16/32/64-cell nodes; it does not
+use the NanoVDB sparse tree layout. Add `--dda-only` to skip the SDF/JFA build.
+Outputs go to `build/hdda-comparison/` or `build/hdda-only/`, respectively.
+
+```powershell
+.\.venv-sdf\Scripts\python.exe scripts/sdf-benchmark/compare_enhanced.py --scene emerald-square --cell-size 0.2 --include-hdda
+.\.venv-sdf\Scripts\python.exe scripts/sdf-benchmark/validate_dda.py --hdda
+.\.venv-sdf\Scripts\python.exe scripts/sdf-benchmark/validate_dda.py --absolute-times
+```
+
+The timed DDA retains its incremental boundary updates. An untimed DDA using
+absolute boundary times checks HDDA hit/depth identity; rare tangent-edge
+differences versus the original DDA are also recorded. Synthetic validation
+uses independent occupied-box intersections and CPU hierarchy reductions.
+See [the experiment report](../../实验报告/HDDA光线步进实验报告.md) for all eight runs,
+construction costs, memory and numerical limitations.
+
+
+## Godot-style block-packed HDDA
+
+`--include-packed-hdda` adds a fifth timed mode alongside the original HDDA.
+The GPU repacks the same voxelizer output into two uint32 words per 4x4x4 block;
+leaf traversal caches those words locally. Upper occupancy is bit-packed. The
+compact traversal uses 64/8/4/1-cell nodes. `--packed-full-levels` retains the
+original 64/32/16/8/4/2/1 skip topology as a comparison, including cached 2-cell
+occupancy tests. Both retain float precision and the same voxel-box geometry.
+
+```powershell
+.\.venv-sdf\Scripts\python.exe scripts/sdf-benchmark/compare_enhanced.py --scene emerald-square --cell-size 0.2 --include-packed-hdda
+.\.venv-sdf\Scripts\python.exe scripts/sdf-benchmark/compare_enhanced.py --scene emerald-square --cell-size 0.2 --packed-full-levels
+.\.venv-sdf\Scripts\python.exe scripts/sdf-benchmark/validate_dda.py --packed-hdda
+.\.venv-sdf\Scripts\python.exe scripts/sdf-benchmark/validate_dda.py --packed-full-levels --grid-size 17 3 5
+```
+
+Results use `build/hdda-packed-comparison/`, with the full-level variant in its
+`full-levels/` subdirectory. Add `--dda-only` to omit JFA and SDF; its output uses
+`build/hdda-packed-only/`. The benchmark retains both old and new structures,
+so reported per-tracer storage is not process peak GPU memory. The packed
+variant follows the storage/cache ideas of Godot HDDAGI commit da1410fa; it
+uses 1-bit upper occupancy instead of r8ui and does not use fixed-point rays,
+camera cascades or temporal hit caching.
+
+See [the packed-layout report](../../实验报告/HDDA块打包优化实验报告.md) for the 16
+runs, memory savings and mixed performance results.

@@ -1,5 +1,7 @@
 """Check GPU DDA against independent ray/occupied-box intersections, not a CPU DDA."""
 import json
+import argparse
+from hdda import build_hierarchy, build_packed_hierarchy
 from pathlib import Path
 import numpy as np
 import wgpu
@@ -26,13 +28,18 @@ def reference(occupancy,origins,directions,lo,cell):
 
 
 def main():
+    p=argparse.ArgumentParser();p.add_argument('--hdda',action='store_true');p.add_argument('--packed-hdda',action='store_true');p.add_argument('--absolute-times',action='store_true');p.add_argument('--packed-full-levels',action='store_true');p.add_argument('--grid-size',type=int,nargs=3);a=p.parse_args()
+    if a.packed_full_levels: a.packed_hdda=True
+    if a.packed_hdda: a.hdda=True
     adapter=next(x for x in wgpu.gpu.enumerate_adapters_sync() if '5070' in str(x.info))
-    device=adapter.request_device_sync()
-    dims=np.array([7,5,6]);nx,ny,nz=map(int,dims)
+    device=adapter.request_device_sync(required_features=['timestamp-query'])
+    dims=np.array(a.grid_size if a.grid_size is not None else ([73,17,9] if a.hdda else [7,5,6]));nx,ny,nz=map(int,dims)
+    if np.any(dims<1): p.error("Grid dimensions must be positive")
     lo=np.zeros(3);cell=1.0
     rng=np.random.default_rng(20261124)
-    origins=rng.uniform(-3,9,(4096,3));directions=rng.normal(size=(4096,3))
-    origins=np.concatenate((origins,[[0,0,0],[.5,.5,.5],[6.5,2,3],[-.5,2,3],[-1,-1,-1],[10,10,10]]*8))
+    origins=rng.uniform(-3,dims+3 if a.hdda else 9,(4096,3));directions=rng.normal(size=(4096,3))
+    boundary_origins=([[0,0,0],[7.5,7.5,7.5],[63.5,8,3],[-.5,8,3],[-1,-1,-1],[72,16,8]] if a.hdda else [[0,0,0],[.5,.5,.5],[6.5,2,3],[-.5,2,3],[-1,-1,-1],[10,10,10]])
+    origins=np.concatenate((origins,boundary_origins*8))
     explicit=np.array([[1,0,0],[-1,0,0],[0,1,0],[0,0,-1],[1,1,1],[-1,-1,-1],[1,1,0],[0,1,1]],float)
     directions=np.concatenate((directions,np.repeat(explicit,6,axis=0)))
     directions/=np.linalg.norm(directions,axis=1,keepdims=True)
@@ -41,9 +48,12 @@ def main():
     directions[-1,0]=-0.0
     rays=np.zeros((len(origins),2,4),np.float32);rays[:,0,:3]=origins;rays[:,1,:3]=directions
     sparse=(rng.random((nz,ny,nx))<.2).astype(np.uint32)
-    single=np.zeros_like(sparse);single[2,2,3]=1
+    single=np.zeros_like(sparse);single[min(2,nz-1),min(2,ny-1),min(3,nx-1)]=1
     cases={'empty':np.zeros_like(sparse),'solid':np.ones_like(sparse),'single':single,'random':sparse}
-    shader_path=Path(__file__).with_name('trace_dda.wgsl')
+    if a.hdda:
+        distant=np.zeros_like(sparse);distant[-1,-1,-1]=1
+        cases.update(distant=distant,very_sparse=(rng.random(sparse.shape)<.002).astype(np.uint32))
+    shader_path=Path(__file__).with_name('trace_hdda_packed.wgsl' if a.packed_hdda else 'trace_hdda.wgsl' if a.hdda else 'trace_dda.wgsl')
     rows=[]
     for name,occupancy in cases.items():
         expected=reference(occupancy,origins.astype(float),directions.astype(float),lo,cell)
@@ -54,13 +64,49 @@ def main():
                 data=np.packbits(bits,bitorder='little').view(np.uint32)
             else:data=occupancy.ravel()
             constants=dict(NX=nx,NY=ny,NZ=nz,WIDTH=8,HEIGHT=8,RAY_COUNT=len(origins),BITSET=str(bitset).lower(),CELL='1.0',LO='0.0,0.0,0.0')
+            occ=device.create_buffer_with_data(data=data,usage=wgpu.BufferUsage.STORAGE)
+            hierarchy=None
+            if a.hdda:
+                hierarchy,extra,meta=(build_packed_hierarchy if a.packed_hdda else build_hierarchy)(device,dict(buffer=occ,bitset=bitset),dims,repeats=1,**(dict(full_levels=a.packed_full_levels) if a.packed_hdda else {}))
+                constants.update(extra)
+                raw=np.frombuffer(device.queue.read_buffer(hierarchy),np.uint32)
+                current=occupancy
+                if a.packed_hdda:
+                    # Independent z/y/x -> block-local 64-bit layout conversion.
+                    padded=np.pad(occupancy,((0,(-nz)%4),(0,(-ny)%4),(0,(-nx)%4)))
+                    zz,yy,xx=padded.shape
+                    bits=padded.reshape(zz//4,4,yy//4,4,xx//4,4).transpose(0,2,4,1,3,5).reshape(-1,64)
+                    expected_words=np.packbits(bits.astype(np.uint8),axis=1,bitorder='little').copy().view(np.uint32).ravel()
+                    assert np.array_equal(raw[:len(expected_words)],expected_words),'4^3 block mask mismatch'
+                    edge=1
+                    while edge<64:
+                        z,y,x=current.shape
+                        padded=np.pad(current,((0,z%2),(0,y%2),(0,x%2)))
+                        current=padded.reshape((z+1)//2,2,(y+1)//2,2,(x+1)//2,2).max(axis=(1,3,5));edge*=2
+                        if edge>=8:
+                            bits=np.pad(current.ravel().astype(np.uint8),(0,(-current.size)%32))
+                            expected_words=np.packbits(bits,bitorder='little').view(np.uint32)
+                            start=meta['word_offsets'][str(edge)]
+                            assert np.array_equal(raw[start:start+len(expected_words)],expected_words),'Upper bitmap mismatch'
+                else:
+                    start=0
+                    while True:
+                        z,y,x=current.shape
+                        padded=np.pad(current,((0,z%2),(0,y%2),(0,x%2)))
+                        reduced=padded.reshape((z+1)//2,2,(y+1)//2,2,(x+1)//2,2).max(axis=(1,3,5))
+                        assert np.array_equal(raw[start:start+reduced.size],reduced.ravel())
+                        start+=reduced.size;current=reduced
+                        if start==len(raw): break
+            constants['ABSOLUTE_TIMES']=str(a.absolute_times).lower()
             module=device.create_shader_module(code=specialize_shader(shader_path.read_text(),constants))
             pipeline=device.create_compute_pipeline(layout='auto',compute={'module':module,'entry_point':'test_main'})
-            occ=device.create_buffer_with_data(data=data,usage=wgpu.BufferUsage.STORAGE)
             inputs=device.create_buffer_with_data(data=rays,usage=wgpu.BufferUsage.STORAGE)
             result=device.create_buffer(size=len(origins)*16,usage=wgpu.BufferUsage.STORAGE|wgpu.BufferUsage.COPY_SRC)
-            group=device.create_bind_group(layout=pipeline.get_bind_group_layout(0),entries=[
-                {'binding':0,'resource':{'buffer':occ}}, {'binding':1,'resource':{'buffer':result}}, {'binding':2,'resource':{'buffer':inputs}}])
+            entries=[
+                {'binding':0,'resource':{'buffer':occ}}, {'binding':1,'resource':{'buffer':result}}, {'binding':2,'resource':{'buffer':inputs}}]
+            if a.packed_hdda: entries=[e for e in entries if e['binding']!=0]
+            if a.hdda: entries.append({'binding':3,'resource':{'buffer':hierarchy}})
+            group=device.create_bind_group(layout=pipeline.get_bind_group_layout(0),entries=entries)
             encoder=device.create_command_encoder();compute=encoder.begin_compute_pass()
             compute.set_pipeline(pipeline);compute.set_bind_group(0,group);compute.dispatch_workgroups((len(origins)+63)//64);compute.end()
             device.queue.submit([encoder.finish()])
@@ -73,10 +119,12 @@ def main():
             assert np.all(error<2e-4),'DDA entry depth differs from independent box intersections'
             assert not np.any(pixel[:,3]),'DDA exceeded its traversal bound'
             rows.append(dict(case=name,bitset=bitset,rays=len(origins),hits=int(hit.sum()),max_depth_error=float(error.max()) if len(error) else 0.0))
-    out=Path(__file__).resolve().parents[2]/'build/dda-comparison/validation.json'
+    out=Path(__file__).resolve().parents[2]/('build/hdda-packed-comparison/validation.json' if a.packed_hdda else 'build/hdda-comparison/validation.json' if a.hdda else ('build/hdda-comparison/absolute-dda-validation.json' if a.absolute_times else 'build/dda-comparison/validation.json'))
+    if a.packed_full_levels: out=out.parent/'full-levels'/out.name
+    if a.grid_size is not None: out=out.with_name('validation-'+ 'x'.join(map(str,dims))+'.json')
     out.parent.mkdir(parents=True,exist_ok=True)
-    out.write_text(json.dumps(dict(passed=True,reference='Independent occupied-cell AABB intersections',cases=rows),indent=2))
-    print(f'Passed {len(rows)} GPU DDA cases, {len(origins)} rays each. {out}')
+    out.write_text(json.dumps(dict(passed=True,dimensions=dims.tolist(),reference='Independent occupied-cell AABB intersections',cases=rows),indent=2))
+    print(f'Passed {len(rows)} GPU {"HDDA" if a.hdda else "DDA"} cases, {len(origins)} rays each. {out}')
 
 
 if __name__=='__main__':main()

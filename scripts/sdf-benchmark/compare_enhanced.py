@@ -9,6 +9,7 @@ from PIL import Image
 import wgpu
 from gpu_generate import generate
 from scene_inputs import load_scene
+from hdda import build_hierarchy, build_packed_hierarchy
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -19,7 +20,7 @@ def specialize_shader(shader,constants):
         shader=shader.replace('vec3<f32>(17.0,0.9,0.0)','vec3<f32>($CAMERA_FORWARD)')
         shader=shader.replace('vec3<f32>(0,1,0)','vec3<f32>($CAMERA_UP)')
         shader=shader.replace('(12.0/18.0)','$TAN_HALF_FOV')
-    for key,value in constants.items():
+    for key,value in {'ABSOLUTE_TIMES':'false',**constants}.items():
         shader=shader.replace('$'+key,str(value))
     return shader
 
@@ -43,6 +44,9 @@ def main():
     p.add_argument('--fixed-only',action='store_true',help='Only compare the matched 0.05-cell criterion')
     p.add_argument('--force-split',action='store_true',help='Exercise split seed storage on small grids')
     p.add_argument('--include-dda',action='store_true',help='Compare DDA with ordinary and enhanced SDF on shared voxelization')
+    p.add_argument('--include-hdda',action='store_true',help='Compare HDDA, DDA, ordinary SDF and omega 1.2 SDF')
+    p.add_argument('--include-packed-hdda',action='store_true',help='Add Godot-style block-packed HDDA alongside the original HDDA')
+    p.add_argument('--packed-full-levels',action='store_true',help='Keep all original binary skip levels in the block-packed tracer')
     p.add_argument('--dda-only',action='store_true',help='Build occupancy only and trace DDA, without JFA')
     grid_options.add_argument('--resolution',type=int,default=None,help='Legacy longest-axis cell count')
     p.add_argument('--width',type=int,default=1920)
@@ -50,13 +54,16 @@ def main():
     p.add_argument('--frames',type=int,default=100)
     p.add_argument('--warmup',type=int,default=20)
     a=p.parse_args()
-    if a.dda_only: a.include_dda=True
+    if a.packed_full_levels: a.include_packed_hdda=True
+    if a.include_packed_hdda: a.include_hdda=True
+    if a.dda_only or a.include_hdda: a.include_dda=True
     if a.cell_size is None and a.resolution is None: a.cell_size=.2
     if (a.resolution is not None and a.resolution<1) or min(a.width,a.height,a.frames,a.warmup)<1:
         p.error('All numeric parameters must be positive')
     if a.padding_cells<1: p.error('At least one padding cell is required')
     if a.cell_size is not None and (not np.isfinite(a.cell_size) or a.cell_size<=0): p.error('Cell size must be finite and positive')
-    out=ROOT/('build/dda-only' if a.dda_only else ('build/dda-comparison' if a.include_dda else 'build/sdf-enhanced-comparison'))
+    out=ROOT/('build/hdda-packed-only' if a.include_packed_hdda and a.dda_only else 'build/hdda-packed-comparison' if a.include_packed_hdda else 'build/hdda-only' if a.include_hdda and a.dda_only else 'build/hdda-comparison' if a.include_hdda else 'build/dda-only' if a.dda_only else ('build/dda-comparison' if a.include_dda else 'build/sdf-enhanced-comparison'))
+    if a.packed_full_levels: out=out/'full-levels'
     if a.scene!='sponza': out=out/a.scene
     out=out/(f'cell-{a.cell_size:g}' if a.cell_size is not None else str(a.resolution))
     out.mkdir(parents=True,exist_ok=True)
@@ -102,6 +109,25 @@ def main():
         group=device.create_bind_group(layout=pipeline.get_bind_group_layout(0),entries=[
             {'binding':0,'resource':{'buffer':occupancy_info['buffer']}}, {'binding':1,'resource':{'buffer':result}}])
         modes.append(dict(name='dda',omega=None,screen=False,pipeline=pipeline,result=result,group=group,times=[]))
+    hierarchy_report=None
+    if a.include_hdda:
+        hierarchy,hierarchy_constants,hierarchy_report=build_hierarchy(device,occupancy_info,dims)
+        shader=specialize_shader(Path(__file__).with_name('trace_hdda.wgsl').read_text(),dict(dda_constants,**hierarchy_constants))
+        pipeline=device.create_compute_pipeline(layout='auto',compute={'module':device.create_shader_module(code=shader),'entry_point':'main'})
+        result=device.create_buffer(size=a.width*a.height*16,usage=wgpu.BufferUsage.STORAGE|wgpu.BufferUsage.COPY_SRC)
+        group=device.create_bind_group(layout=pipeline.get_bind_group_layout(0),entries=[
+            {'binding':0,'resource':{'buffer':occupancy_info['buffer']}}, {'binding':1,'resource':{'buffer':result}},
+            {'binding':3,'resource':{'buffer':hierarchy}}])
+        modes.append(dict(name='hdda',omega=None,screen=False,pipeline=pipeline,result=result,group=group,times=[]))
+    packed_report=None
+    if a.include_packed_hdda:
+        packed,packed_constants,packed_report=build_packed_hierarchy(device,occupancy_info,dims,full_levels=a.packed_full_levels)
+        shader=specialize_shader(Path(__file__).with_name('trace_hdda_packed.wgsl').read_text(),dict(dda_constants,**packed_constants))
+        pipeline=device.create_compute_pipeline(layout='auto',compute={'module':device.create_shader_module(code=shader),'entry_point':'main'})
+        result=device.create_buffer(size=a.width*a.height*16,usage=wgpu.BufferUsage.STORAGE|wgpu.BufferUsage.COPY_SRC)
+        group=device.create_bind_group(layout=pipeline.get_bind_group_layout(0),entries=[
+            {'binding':1,'resource':{'buffer':result}}, {'binding':3,'resource':{'buffer':packed}}])
+        modes.append(dict(name='hdda-packed',omega=None,screen=False,pipeline=pipeline,result=result,group=group,times=[]))
     query=device.create_query_set(type='timestamp',count=len(modes)*2)
     times=device.create_buffer(size=len(modes)*16,usage=wgpu.BufferUsage.QUERY_RESOLVE|wgpu.BufferUsage.COPY_SRC)
 
@@ -124,6 +150,45 @@ def main():
             for slot,idx in enumerate(order):
                 modes[idx]['times'].append(float(int(ticks[slot,1])-int(ticks[slot,0]))/1e6)
     pixels={m['name']:np.frombuffer(device.queue.read_buffer(m['result']),np.float32).reshape(a.height,a.width,4).copy() for m in modes}
+    hdda_validation=None
+    if a.include_hdda:
+        # Untimed numerical control: same ordinary DDA, absolute boundary times.
+        # Keep the original incremental DDA untouched in the timed comparison.
+        shader=specialize_shader(Path(__file__).with_name('trace_dda.wgsl').read_text(),dict(dda_constants,ABSOLUTE_TIMES='true'))
+        pipeline=device.create_compute_pipeline(layout='auto',compute={'module':device.create_shader_module(code=shader),'entry_point':'main'})
+        validation_result=device.create_buffer(size=a.width*a.height*16,usage=wgpu.BufferUsage.STORAGE|wgpu.BufferUsage.COPY_SRC)
+        validation_group=device.create_bind_group(layout=pipeline.get_bind_group_layout(0),entries=[
+            {'binding':0,'resource':{'buffer':occupancy_info['buffer']}}, {'binding':1,'resource':{'buffer':validation_result}}])
+        encoder=device.create_command_encoder();dispatch(encoder,pipeline,validation_group);device.queue.submit([encoder.finish()])
+        dda=np.frombuffer(device.queue.read_buffer(validation_result),np.float32).reshape(a.height,a.width,4)
+        hdda=pixels['hdda'];hit=dda[...,2]>0
+        mismatch=int(np.count_nonzero(hit!=(hdda[...,2]>0)))
+        errors=np.abs(dda[...,0][hit]-hdda[...,0][hit])
+        max_error=float(errors.max()) if len(errors) else 0.0
+        tolerance=max(2e-4,cell*0.002)
+        if mismatch or max_error>tolerance or np.any(hdda[...,3]):
+            np.save(out/'dda-debug.npy',dda);np.save(out/'hdda-debug.npy',hdda)
+            raise AssertionError(f'HDDA/absolute-DDA mismatch: hits={mismatch}, max depth delta={max_error}, tolerance={tolerance}')
+        original=pixels['dda'];original_hit=original[...,2]>0;shared=hit&original_hit
+        original_delta=np.abs(original[...,0][shared]-hdda[...,0][shared])
+        hdda_validation=dict(reference='Untimed DDA with absolute boundary times',hit_mismatch_count=mismatch,
+            depth_delta_max=max_error,depth_tolerance=tolerance,exhausted_rays=0,
+            original_dda_hit_mismatch_count=int(np.count_nonzero(original_hit!=hit)),
+            original_dda_depth_delta_max=float(original_delta.max()) if len(original_delta) else 0.,
+            original_dda_depth_delta_median=float(np.median(original_delta)) if len(original_delta) else 0.,
+            original_dda_depth_delta_p95=float(np.percentile(original_delta,95)) if len(original_delta) else 0.,
+            original_dda_depth_delta_over_one_cell_count=int(np.count_nonzero(original_delta>cell)),
+            original_dda_depth_delta_over_tolerance_count=int(np.count_nonzero(original_delta>tolerance)))
+    packed_validation=None
+    if a.include_packed_hdda:
+        pixel=pixels['hdda-packed'];control=pixels['hdda'];hit=control[...,2]>0
+        mismatch=int(np.count_nonzero(hit!=(pixel[...,2]>0)))
+        errors=np.abs(pixel[...,0][hit]-control[...,0][hit]);maximum=float(errors.max()) if len(errors) else 0.
+        if mismatch or maximum>max(2e-4,cell*.002) or np.any(pixel[...,3]):
+            np.save(out/'packed-debug.npy',pixel);np.save(out/'control-debug.npy',control)
+            raise AssertionError(f'Packed/original HDDA mismatch: hit={mismatch}, max depth={maximum}')
+        packed_validation=dict(reference='Original HDDA, independently checked against absolute-time DDA',
+            hit_mismatch_count=mismatch,depth_delta_max=maximum,exhausted_rays=0)
     # Exact identity check against the original, unmodified Godot-style shader.
     if not a.dda_only:
         original=Path(__file__).with_name('trace_godot.wgsl').read_text()
@@ -165,7 +230,7 @@ def main():
         Image.fromarray(((hit!=bhit)*255).astype(np.uint8)).save(out/f'{m["name"]}-hit-difference.png')
         print({k:v for k,v in row.items() if k!='gpu_ms_samples'},flush=True)
     for row in rows:
-        control=row if a.dda_only else next(r for r in rows if r['criterion']==row['criterion'] and r['omega']==1.0)
+        control=next(r for r in rows if r['name']=='dda') if a.dda_only else next(r for r in rows if r['criterion']==row['criterion'] and r['omega']==1.0)
         row['speedup_vs_control']=control['gpu_ms_median']/row['gpu_ms_median']
         row['time_reduction_percent']=100*(1-row['gpu_ms_median']/control['gpu_ms_median'])
         row['step_reduction_percent']=100*(1-row['steps_mean']/control['steps_mean'])
@@ -187,6 +252,24 @@ def main():
         report['paper']='Amanatides & Woo 1987; tied-axis traversal follows Falcor SDFSBS'
         report['limitations']=['First occupied voxel box hit, not original triangle geometry',
             'No JFA, SDF sampling, hierarchy or empty-space skipping','Primary rays only']
+    if a.include_hdda:
+        report.update(hdda_hierarchy=hierarchy_report,hdda_vs_dda_validation=hdda_validation,
+            hdda_generation_gpu_ms=report['dda_generation_gpu_ms']+hierarchy_report['gpu_ms_median'],
+            hdda_generation_timing='Sum of separately measured voxelization and hierarchy GPU medians; excludes allocation, compilation and readback',
+            hdda_step_metric='Hierarchy node occupancy lookups, including descents; not equivalent to DDA voxel visits',
+            hdda_port='NanoVDB HDDA traversal ideas adapted to a dense occupancy OR pyramid, not the VDB tree layout')
+        report['limitations']=['Dense binary occupancy hierarchy adapted from HDDA concepts; not the NanoVDB sparse tree or native CUDA implementation',
+            'DDA/HDDA hit occupied voxel boxes; SDF hits the interpolated approximate surface',
+            'SDF cap: 512; DDA cap: NX+NY+NZ+3; HDDA node lookup cap: 8*(NX+NY+NZ+3)',
+            'Original incremental DDA can differ at near-tangent edges; separate absolute-time DDA is used for validation',
+            'Primary rays only; no materials, alpha test, shadows or GI']
+    if a.include_packed_hdda:
+        report.update(hdda_packed=packed_report,hdda_packed_validation=packed_validation,
+            hdda_packed_generation_gpu_ms=report['dda_generation_gpu_ms']+packed_report['gpu_ms_median'])
+        old=next(r for r in rows if r['name']=='hdda');new=next(r for r in rows if r['name']=='hdda-packed')
+        new.update(speedup_vs_hdda=old['gpu_ms_median']/new['gpu_ms_median'],
+            time_reduction_vs_hdda_percent=100*(1-new['gpu_ms_median']/old['gpu_ms_median']))
+        report['limitations'].append('Packed variant uses float stepping; no Godot fixed-point approximation or temporal hit caching')
     (out/'comparison.json').write_text(json.dumps(report,indent=2))
 
 

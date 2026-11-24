@@ -1,0 +1,91 @@
+# Sponza basic sphere-tracing benchmark
+
+For GPU voxelization + JFA generation and separate generation/tracing timings,
+see [JFA.md](JFA.md). The original CPU-generated baseline below remains available
+using `--generator cpu` (the default).
+The current JFA trace profile matches Godot's R8 encoding, hardware trilinear
+sampling and distance-sized steps, without cascades: see [GODOT.md](GODOT.md).
+
+This standalone experiment lives in the RayTracing checkout and loads the same
+`media/Sponza/Sponza.gltf`, camera position, target, and vertical FOV as
+`scripts/scenes/Sponza.pyscene`. It uses wgpu compute on the RTX 5070, not a Falcor
+RenderPass. It does not invoke hardware ray traversal or use over-relaxation.
+
+## Run (PowerShell, repository root)
+
+```powershell
+python -m venv .venv-sdf
+.\.venv-sdf\Scripts\python.exe -m pip install -r scripts/sdf-benchmark/requirements.txt
+.\.venv-sdf\Scripts\python.exe scripts/sdf-benchmark/benchmark.py --resolution 512 --width 1280 --height 720 --frames 100
+```
+
+`--resolution` is the cell count along the longest mesh axis. Other axes use the
+same cell size; three padding cells are added on each side. The script selects
+the RTX 5070 and records the actual graphics backend in its report.
+
+Outputs go to `build/sdf-benchmark/<resolution>/`: `report.json`, `depth.png`,
+`reference.png`, `steps.png`, raw per-pixel results, and cached grid data.
+Rerunning a resolution replaces its images/report. Grid caches are checked
+against a hash of world-space vertices and indices and the grid parameters.
+
+## Representation and accuracy
+
+The mesh contains open surfaces. Instead of assigning an unreliable inside/outside
+sign to the architecture, Open3D computes unsigned nearest-triangle distances,
+then the baker subtracts `sqrt(3) * cell_size`. The result is a two-sided shell
+field, negative within that thickness of the original triangle surfaces. This
+changes geometry: surfaces grow, small gaps close, and thin details merge.
+It is not a solid interior/exterior SDF of the original Sponza.
+
+Each voxel corner stores one float32. A compute invocation generates one camera
+ray, intersects the grid AABB, trilinearly interpolates the field, and sphere
+traces up to 512 steps. Step length is `distance / sqrt(3)`: interpolation of a
+1-Lipschitz sampled field has gradient bounded by sqrt(3), so this is a conservative
+step, not an enhanced/over-relaxed step. The hit threshold is `0.05 * cell_size`.
+No BVH, sparse bricks, spatial pruning, or texture filtering hardware is used
+during GPU tracing. The baking/reference CPU ray scene does use Open3D acceleration.
+
+An independent CPU triangle ray cast produces reference depth for the same camera
+rays. Reports include depth errors over pixels where both representations hit,
+hit/miss disagreement over all pixels, iteration counts, and iteration exhaustion.
+Reference and SDF both ignore texture alpha. Materials, normal maps, shadows,
+secondary rays, GI, shading, presentation, and SDF generation are excluded from
+the GPU timing. These results are not full-frame rendering times or equal-quality
+comparisons against DXR rendering of the original scene.
+
+## Timing
+
+20 warmup dispatches precede the measured frames. GPU timestamp queries surround
+only the compute pass; readback, Python overhead, baking, and CPU reference queries
+are outside the interval. Each frame is submitted and read back separately.
+The report retains all samples, median and p95, device, backend, resolution,
+and grid memory. `bake_or_cache_load_seconds` means baking on a first run and
+loading the cached field on a repeated run.
+
+Initial measurements on 2026-11-24, RTX 5070, Vulkan, 1280x720:
+
+| Longest-axis cells | Actual grid | Field MiB | Median GPU ms | Average steps | Median depth error (world units) |
+|---|---|---:|---:|---:|---:|
+|128|135 x 61 x 86|2.70|0.123|24.12|1.221|
+|256|263 x 115 x 165|19.04|0.144|27.65|0.471|
+|512|519 x 222 x 322|141.53|0.168|30.32|0.222|
+
+The 128 run measured 60 frames; 256 and 512 measured 100. All three had no
+iteration exhaustion. Increasing resolution also decreases shell thickness, so
+these rows compare different geometric approximations, not only memory sizes.
+
+An additional 1920x1080 run with 1024 longest-axis cells (1031 x 436 x 637)
+used 1092.31 MiB, measured 0.448 ms median / 0.450 ms p95, averaged 32.71
+steps, and had zero iteration exhaustion over 100 measured frames after 20 warmups.
+First-time CPU baking took 42.42 s. Shell half-width was 0.05035 world units;
+median depth error was 0.10456 and p95 error was 0.94060 world units. Hit/miss
+disagreement was 0.0660%. Results are in `build/sdf-benchmark/1024/report.json`.
+
+## References
+
+- [Hart, Sphere Tracing (1996)](https://doi.org/10.1007/s003710050084)
+- [Open3D distance queries](https://www.open3d.org/docs/release/tutorial/geometry/distance_queries.html)
+- [wgpu-py GPUDevice](https://wgpu-py.readthedocs.io/en/stable/generated/wgpu.GPUDevice.html)
+
+The tracer is an original basic implementation; no enhanced sphere-tracing source
+was copied. The existing Sponza asset license remains in `media/Sponza/`.

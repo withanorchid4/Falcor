@@ -36,3 +36,6 @@
 token.txt
 
 customjob.yml
+
+# Local SDF experiment environment.
+/.venv-sdf/

@@ -5,6 +5,9 @@ The four voxel traversal peers now use `benchmark_traversal.py --scheme`:
 only requested traversal structures/pipelines are prepared. Add `--with-sdf`
 to include SDF controls. See [independent traversal schemes](TRAVERSAL.md).
 Historical `compare_enhanced.py --include-*` commands below remain supported.
+Add `--roma both` for the paper-based ROMA reproduction with snap on/off;
+see [ROMA implementation and switches](ROMA.md) and
+[ROMA experiment report](../../实验报告/1125.ROMA接入实验报告.md).
 The post-refactor two-scene performance and pixel regression results are in
 [遍历方案整理回归实验报告](../../实验报告/1125.遍历方案整理回归实验报告.md).
 

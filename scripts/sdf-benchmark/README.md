@@ -1,5 +1,8 @@
 # SDF and voxel traversal experiments
 
+The native Falcor camera-ray pass is available separately; see
+[RayTraversalExperiment](../falcor-traversal/README.md). It is disabled by default.
+
 The four voxel traversal peers now use `benchmark_traversal.py --scheme`:
 `dda`, `hdda`, `hdda-packed`, and `fast-hdda`. Select one, any subset, or `all`;
 only requested traversal structures/pipelines are prepared. Add `--with-sdf`

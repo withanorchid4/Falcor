@@ -1,0 +1,74 @@
+#pragma once
+#include "Falcor.h"
+#include "RenderGraph/RenderPass.h"
+#include <functional>
+#include <map>
+using namespace Falcor;
+
+/** Isolated, opt-in camera-ray experiment. Never writes scene or upstream color. */
+class RayTraversalExperiment : public RenderPass
+{
+public:
+    FALCOR_PLUGIN_CLASS(RayTraversalExperiment, "RayTraversalExperiment", "Opt-in camera-ray traversal experiments.");
+    static ref<RayTraversalExperiment> create(ref<Device> d, const Properties& p) { return make_ref<RayTraversalExperiment>(d, p); }
+    RayTraversalExperiment(ref<Device> device, const Properties& props);
+    Properties getProperties() const override;
+    RenderPassReflection reflect(const CompileData&) override;
+    void setScene(RenderContext*, const ref<Scene>& scene) override;
+    void execute(RenderContext*, const RenderData&) override;
+    void renderUI(Gui::Widgets&) override;
+    bool isEnabled() const { return mEnabled; }
+    void setEnabled(bool value);
+    bool getSynchronousTiming() const { return mTiming; }
+    void setSynchronousTiming(bool value) { mTiming = value; }
+    std::string getAlgorithm() const;
+    void setAlgorithm(const std::string& value);
+    void setCellSize(float value);
+    float getCellSize() const { return mCellSize; }
+    void setOmega(float value);
+    void rebuild();
+    Properties getStatistics() const;
+    void saveResults(const std::string& filename);
+
+private:
+    ref<ComputePass> program(const std::string& file, const std::string& entry, bool scene = false);
+    void bindBuild(const ShaderVar&);
+    void bindGrid(const ShaderVar&, uint2 frameDim);
+    void buildBase(RenderContext*);
+    void buildSDF(RenderContext*);
+    void buildBinary(RenderContext*);
+    void buildPacked(RenderContext*);
+    void buildROMA(RenderContext*);
+    void buildBrixelizer(RenderContext*);
+    double measure(RenderContext*, const std::function<void()>&);
+    void linearDispatch(RenderContext*, const ref<ComputePass>&, uint64_t count);
+    void releaseData();
+    void checkAllocation(uint64_t bytes, const char* stage);
+    bool mEnabled = false, mTiming = false, mDirty = true, mPackedFull = false, mAnyHit = false;
+    uint32_t mAlgorithm = 2, mPadding = 3, mRomaAngular = 4, mRomaResolution = 0, mDisplay = 0;
+    float mCellSize = .2f, mOmega = 1.2f, mDepthScale = 30.f;
+    uint64_t mMemoryLimitMiB = 8192, mVoxelCount = 0, mRomaBytes = 0;
+    uint32_t mTriangleCount = 0, mInstanceCount = 0, mLevelCount = 0, mRomaSplit = 1, mRomaMaxWords = 0;
+    uint3 mDims = uint3(0);
+    float3 mLo = float3(0);
+    uint4 mLevelInfo[6] = {};
+    uint4 mPackedOffsets = uint4(0);
+    uint3 mBrixAtlasDims = uint3(8);
+    uint32_t mBrixActive = 0, mBrixChecked = 0;
+    uint64_t mBrixBytes = 0;
+    double mBrixMs = 0, mBrixCounterReadbackMs = 0;
+    double mVoxelMs = 0, mFieldMs = 0, mStructureMs = 0, mTraceMs = 0, mVisualizeMs = 0, mTotalMs = 0;
+    double mBinaryMs = 0, mPackedMs = 0, mRomaMs = 0;
+    uint64_t mBuildCount = 0, mTraceCount = 0;
+    uint32_t mRetireFrames = 0, mScratchFrames = 0;
+    uint64_t mGpuBudgetBytes = 0, mGpuUsageBytes = 0;
+    ref<Scene> mpScene;
+    ref<Buffer> mpOccupancy, mpInstances, mpHierarchy, mpPacked, mpRoma[3], mpViews;
+    ref<Texture> mpField, mpLastResult, mpBrixAtlas;
+    ref<Buffer> mpBrixBricks, mpBrixMiddle, mpBrixTop;
+    ref<Sampler> mpSampler;
+    ref<ComputePass> mpTrace, mpVisualize;
+    std::map<std::string, ref<ComputePass>> mPrograms;
+    std::map<std::string, ref<ComputePass>> mTracePrograms;
+    std::string mStatus = "Disabled";
+};

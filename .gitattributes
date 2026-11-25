@@ -3,3 +3,6 @@
 # Format slang files as HLSL.
 *.slang gitlab-language=hlsl
 *.slangh gitlab-language=hlsl
+
+# Unified-diff context lines intentionally contain a single space.
+scripts/amd-brixelizer-native/sample-harness.patch -whitespace

@@ -1,0 +1,137 @@
+diff --git a/framework/cauldron/framework/src/core/framework.cpp b/framework/cauldron/framework/src/core/framework.cpp
+index 571f490..429fe5c 100644
+--- a/framework/cauldron/framework/src/core/framework.cpp
++++ b/framework/cauldron/framework/src/core/framework.cpp
+@@ -72,6 +72,10 @@
+ #define PIX_CAPTURE_PATH L"tempPix.wpix"
+ 
+ using namespace std::experimental;
++// Experiment harness: raw profiler output, before the stock per-marker filtering.
++static std::vector<double> gNativeWholeFrameMs;
++static std::map<std::wstring,std::vector<double>> gNativeMarkerMs;
++
+ 
+ // map DisplayMode values to JSON as strings
+ NLOHMANN_JSON_SERIALIZE_ENUM(DisplayMode, {
+@@ -634,6 +638,11 @@ namespace cauldron
+                     });
+                 };
+                 outputData["GPUTime"] = buildLabelJson(m_GpuPerfStats[0]);
++                // Stock GPUTime above is the first marker, not a complete frame.
++                outputData["NativeWholeFrameGpuMs"]=gNativeWholeFrameMs;
++                outputData["NativeRawGpuLabelsMs"]=json::object();
++                for(const auto& entry:gNativeMarkerMs)outputData["NativeRawGpuLabelsMs"][WStringToString(entry.first)]=entry.second;
++
+                 outputData["CPUTime"] = buildLabelJson(m_CpuPerfStats[0]);
+                 outputData["GPULabels"] = json::object({});
+                 for (const auto& ps : m_GpuPerfStats)
+@@ -1104,7 +1113,8 @@ namespace cauldron
+ 
+         // GPU timing info is synched to the swapchain and reported with a delay equal to the number of back buffers
+         // so we need to set up that delay at the start
+-        m_PerfFrameCount = -static_cast<int64_t>(m_Config.BackBufferCount);
++        // Experiment harness: allow native cascades and temporal GI to settle before timing.
++        m_PerfFrameCount = -static_cast<int64_t>(m_Config.BackBufferCount) - 120;
+     }
+ 
+     void Framework::EnableUpscaling(bool enabled, ResolutionUpdateFunc func /*=nullptr*/)
+@@ -1500,9 +1510,9 @@ namespace cauldron
+                     continue;
+                 }
+ 
+-                // Force FPS limiting on (GPU) when doing benchmarking
+-                m_Config.LimitFPS = true;
+-                m_Config.GPULimitFPS = true;
++                // Experiment harness: benchmark actual rendering without a synthetic GPU limiter.
++                m_Config.LimitFPS = false;
++                m_Config.GPULimitFPS = false;
+                 m_Config.LimitedFrameRate = 60;
+ 
+                 // cycle through all the options until we hit the next core command line option or end of arguments
+@@ -1746,6 +1756,11 @@ namespace cauldron
+                     // Get timings from last frame
+                     const std::vector<TimingInfo>& cpuTimings = m_pProfiler->GetCPUTimings();
+                     const std::vector<TimingInfo>& gpuTimings = m_pProfiler->GetGPUTimings();
++                    if(m_GpuPerfStats.size()==gpuTimings.size()) {
++                        gNativeWholeFrameMs.push_back(double(m_pProfiler->GetGPUFrameTicks())/1e6);
++                        for(const auto& ti:gpuTimings)gNativeMarkerMs[ti.Label].push_back(double((ti.EndTime-ti.StartTime).count())/1e6);
++                    } else {gNativeWholeFrameMs.clear();gNativeMarkerMs.clear();}
++
+ 
+                     // aggregate stats
+                     if (m_CpuPerfStats.size() != cpuTimings.size() || m_GpuPerfStats.size() != gpuTimings.size())
+diff --git a/framework/cauldron/framework/src/core/uibackend.cpp b/framework/cauldron/framework/src/core/uibackend.cpp
+index 686fd56..432b80b 100644
+--- a/framework/cauldron/framework/src/core/uibackend.cpp
++++ b/framework/cauldron/framework/src/core/uibackend.cpp
+@@ -26,11 +26,15 @@
+ #include "core/inputmanager.h"
+ 
+ #include <algorithm>
++#include <cstdlib>
+ 
+ namespace cauldron
+ {
+     UIBackend::UIBackend()
+     {
++        // Experiment harness: clean captures, with F1/F2 still available interactively.
++        if(std::getenv("AMD_NATIVE_HIDE_UI")){m_ShowTabbedDialog=false;m_ShowPerfDialog=false;}
++
+         // Init filters
+         memset(m_FilterEnabled, 1, sizeof(bool) * LOGLEVEL_COUNT);
+     }
+diff --git a/samples/brixelizergi/brixelizergirendermodule.cpp b/samples/brixelizergi/brixelizergirendermodule.cpp
+index 906634b..cdb6d9d 100644
+--- a/samples/brixelizergi/brixelizergirendermodule.cpp
++++ b/samples/brixelizergi/brixelizergirendermodule.cpp
+@@ -24,6 +24,7 @@
+ 
+ #include <functional>
+ #include <float.h>
++#include <fstream>
+ 
+ #include "core/backend_interface.h"
+ #include "core/components/meshcomponent.h"
+@@ -54,6 +55,15 @@ struct GIConstants
+ 
+ void BrixelizerGIRenderModule::Init(const json& initData)
+ {
++    // Experiment harness: expose existing UI controls through JSON for repeatable runs.
++    m_MeshUnitSize=initData.value("MeshUnitSize",m_MeshUnitSize);
++    m_OutputMode=static_cast<OutputMode>(initData.value("OutputMode",static_cast<int>(m_OutputMode)));
++    m_ExampleOutputType=static_cast<BrixelizerExampleOutputType>(initData.value("ExampleOutputType",static_cast<int>(m_ExampleOutputType)));
++    m_EnableGI=initData.value("EnableGI",m_EnableGI);
++    m_StartCascadeIdx=initData.value("StartCascade",m_StartCascadeIdx);
++    m_EndCascadeIdx=initData.value("EndCascade",m_EndCascadeIdx);
++    m_SdfSolveEps=initData.value("SolveEpsilon",m_SdfSolveEps);
++
+     m_PrevProjection = Mat4::Matrix4(0.0f);
+ 
+     m_pColorTarget        = GetFramework()->GetColorTargetForCallback(GetName());
+@@ -409,6 +419,17 @@ void BrixelizerGIRenderModule::Execute(double deltaTime, CommandList* pCmdList)
+             VisualizeGIDebug(pCmdList);
+     }
+ 
++    if(m_FrameIndex==120) {
++        FfxBrixelizerContextInfo info={};ffxBrixelizerGetContextInfo(&m_BrixelizerContext,&info);
++        json snapshot; snapshot["mesh_unit_size"]=m_MeshUnitSize;snapshot["solve_epsilon"]=m_SdfSolveEps;
++        snapshot["start_cascade"]=m_StartCascadeIdx;snapshot["end_cascade"]=m_EndCascadeIdx;
++        snapshot["cascades"]=json::array();
++        for(uint32_t i=0;i<FFX_BRIXELIZER_MAX_CASCADES;i++) {
++            auto& c=info.cascades[i];snapshot["cascades"].push_back({{"index",i},{"brick_world",c.voxel_size},
++                {"min",{c.grid_min[0],c.grid_min[1],c.grid_min[2]}},{"max",{c.grid_max[0],c.grid_max[1],c.grid_max[2]}},{"initialized",c.is_initialized}});
++        }
++        std::ofstream("native-context.json")<<snapshot.dump(2);
++    }
+     ++m_FrameIndex;
+ }
+ 
+@@ -1321,7 +1342,7 @@ void BrixelizerGIRenderModule::TextureLoadComplete(const std::vector<const cauld
+ void BrixelizerGIRenderModule::InitUI(cauldron::UISection* uiSection)
+ {
+     m_CommonUIElements.emplace_back(uiSection->RegisterUIElement<UIText>("Static Settings"));
+-    m_CommonUIElements.emplace_back(uiSection->RegisterUIElement<UISlider<float>>("Mesh Unit Size", m_MeshUnitSize, 1e-3f, 1.0f));
++    m_CommonUIElements.emplace_back(uiSection->RegisterUIElement<UISlider<float>>("Mesh Unit Size", m_MeshUnitSize, 1e-3f, 100.0f));
+     m_CommonUIElements.emplace_back(uiSection->RegisterUIElement<UISlider<float>>("Cascade Size Ratio", m_CascadeSizeRatio, 1.1f, 3.0f));
+ 
+     m_StaticUIElements.emplace_back(uiSection->RegisterUIElement<UIText>("Dynamic Settings"));

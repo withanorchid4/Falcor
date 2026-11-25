@@ -1,0 +1,928 @@
+#include "RayTraversalExperiment.h"
+#include "RomaDirections.h"
+#include <algorithm>
+#include <cmath>
+#include <chrono>
+#include <fstream>
+#include <limits>
+#if defined(_WIN32) && FALCOR_HAS_D3D12
+#include "Core/API/NativeHandleTraits.h"
+#include <dxgi1_4.h>
+#include <wrl/client.h>
+#pragma comment(lib, "dxgi.lib")
+#endif
+
+namespace
+{
+const char* kAlgorithms[] = {
+    "sdf",
+    "sdf-enhanced",
+    "dda",
+    "hdda",
+    "hdda-packed",
+    "fast-hdda",
+    "roma-snap",
+    "roma-nosnap",
+    "hwrt",
+    "dda-absolute",
+    "brixelizer",
+    "brixelizer-dense",
+    "brixelizer-atlas-8",
+    "brixelizer-dense-manual",
+    "brixelizer-atlas-manual"
+};
+uint64_t volume(uint3 d)
+{
+    return uint64_t(d.x) * d.y * d.z;
+}
+uint3 divided(uint3 d, uint32_t edge)
+{
+    return (d + uint3(edge - 1)) / edge;
+}
+const auto kShaderDir = std::filesystem::path(__FILE__).parent_path();
+void bufferIfPresent(const ShaderVar& v, const char* name, const ref<Buffer>& buffer)
+{
+    auto member = v.findMember(name);
+    if (member.isValid())
+        member = buffer;
+}
+} // namespace
+
+extern "C" FALCOR_API_EXPORT void registerPlugin(PluginRegistry& registry)
+{
+    registry.registerClass<RenderPass, RayTraversalExperiment>();
+    ScriptBindings::registerBinding(
+        [](pybind11::module& m)
+        {
+            pybind11::class_<RayTraversalExperiment, RenderPass, ref<RayTraversalExperiment>> p(m, "RayTraversalExperiment");
+            p.def_property("enabled", &RayTraversalExperiment::isEnabled, &RayTraversalExperiment::setEnabled);
+            p.def_property(
+                "synchronousTiming", &RayTraversalExperiment::getSynchronousTiming, &RayTraversalExperiment::setSynchronousTiming
+            );
+            p.def_property("algorithm", &RayTraversalExperiment::getAlgorithm, &RayTraversalExperiment::setAlgorithm);
+            p.def_property("cellSize", &RayTraversalExperiment::getCellSize, &RayTraversalExperiment::setCellSize);
+            p.def("setOmega", &RayTraversalExperiment::setOmega);
+            p.def("rebuild", &RayTraversalExperiment::rebuild);
+            p.def("getStats", [](const RayTraversalExperiment& self) { return self.getStatistics().toPython(); });
+            p.def("saveResults", &RayTraversalExperiment::saveResults);
+        }
+    );
+}
+
+RayTraversalExperiment::RayTraversalExperiment(ref<Device> d, const Properties& props) : RenderPass(d)
+{
+    for (const auto& [key, value] : props)
+    {
+        if (key == "enabled")
+            mEnabled = value;
+        else if (key == "algorithm")
+            setAlgorithm(value);
+        else if (key == "cellSize")
+            setCellSize(value);
+        else if (key == "omega")
+            setOmega(value);
+        else if (key == "paddingCells")
+            mPadding = value;
+        else if (key == "romaAngular")
+            mRomaAngular = value;
+        else if (key == "romaResolution")
+            mRomaResolution = value;
+        else if (key == "packedFullLevels")
+            mPackedFull = value;
+        else if (key == "anyHit")
+            mAnyHit = value;
+        else if (key == "synchronousTiming")
+            mTiming = value;
+        else if (key == "memoryLimitMiB")
+            mMemoryLimitMiB = value;
+        else
+            FALCOR_THROW("Unknown RayTraversalExperiment property '{}'", key);
+    }
+    FALCOR_CHECK(mPadding >= 1 && mPadding <= 32, "paddingCells must be in [1,32]");
+    FALCOR_CHECK(mRomaAngular == 4 || mRomaAngular == 8, "romaAngular must be 4 or 8");
+    FALCOR_CHECK(mRomaResolution <= 2048, "romaResolution must be zero or at most 2048");
+}
+Properties RayTraversalExperiment::getProperties() const
+{
+    Properties p;
+    p["enabled"] = mEnabled;
+    p["algorithm"] = getAlgorithm();
+    p["cellSize"] = mCellSize;
+    p["omega"] = mOmega;
+    p["paddingCells"] = mPadding;
+    p["romaAngular"] = mRomaAngular;
+    p["romaResolution"] = mRomaResolution;
+    p["packedFullLevels"] = mPackedFull;
+    p["anyHit"] = mAnyHit;
+    p["synchronousTiming"] = mTiming;
+    p["memoryLimitMiB"] = mMemoryLimitMiB;
+    return p;
+}
+RenderPassReflection RayTraversalExperiment::reflect(const CompileData&)
+{
+    RenderPassReflection r;
+    r.addOutput("result", "Independent (world distance, visits, hit, flags)")
+        .format(ResourceFormat::RGBA32Float)
+        .bindFlags(ResourceBindFlags::UnorderedAccess);
+    r.addOutput("color", "Independent depth/step visualization")
+        .format(ResourceFormat::RGBA8Unorm)
+        .bindFlags(ResourceBindFlags::UnorderedAccess);
+    return r;
+}
+void RayTraversalExperiment::setScene(RenderContext*, const ref<Scene>& scene)
+{
+    releaseData();
+    mPrograms.clear();
+    mpTrace = nullptr;
+    mpScene = scene;
+}
+void RayTraversalExperiment::setEnabled(bool value)
+{
+    mEnabled = value;
+    if (!value)
+    {
+        releaseData();
+        mStatus = "Disabled";
+    }
+}
+std::string RayTraversalExperiment::getAlgorithm() const
+{
+    return kAlgorithms[mAlgorithm];
+}
+void RayTraversalExperiment::setAlgorithm(const std::string& s)
+{
+    for (uint32_t i = 0; i < std::size(kAlgorithms); i++)
+        if (s == kAlgorithms[i])
+        {
+            if (mAlgorithm != i)
+            {
+                mAlgorithm = i;
+                mpTrace = nullptr;
+            }
+            return;
+        }
+    FALCOR_THROW("Unknown traversal algorithm '{}'", s);
+}
+void RayTraversalExperiment::setCellSize(float v)
+{
+    FALCOR_CHECK(std::isfinite(v) && v > 0, "cellSize must be finite and positive");
+    if (v != mCellSize)
+    {
+        mCellSize = v;
+        rebuild();
+    }
+}
+void RayTraversalExperiment::setOmega(float v)
+{
+    FALCOR_CHECK(std::isfinite(v) && v >= 1 && v < 2, "omega must be in [1,2)");
+    mOmega = v;
+    mpTrace = nullptr;
+}
+void RayTraversalExperiment::releaseData()
+{
+    if (mpOccupancy || mpField || mpViews)
+        mRetireFrames = 4;
+    mpOccupancy = nullptr;
+    mpInstances = nullptr;
+    mpHierarchy = nullptr;
+    mpPacked = nullptr;
+    mpViews = nullptr;
+    mpBrixAtlas = nullptr;
+    mpBrixBricks = nullptr;
+    mpBrixMiddle = nullptr;
+    mpBrixTop = nullptr;
+    mBrixBytes = 0;
+    mBrixActive = 0;
+    mBrixChecked = 0;
+    mBrixMs = 0;
+    mBrixCounterReadbackMs = 0;
+    mBrixAtlasDims = uint3(8);
+    mpField = nullptr;
+    mpSampler = nullptr;
+    for (auto& b : mpRoma)
+        b = nullptr;
+    // Compute vars own resource references too; discard cached build/trace vars.
+    mPrograms.clear();
+    mTracePrograms.clear();
+    mpTrace = nullptr;
+    mpVisualize = nullptr;
+    mpLastResult = nullptr;
+    mDirty = true;
+    mVoxelCount = 0;
+    mRomaBytes = 0;
+    mScratchFrames = 0;
+}
+void RayTraversalExperiment::checkAllocation(uint64_t bytes, const char* stage)
+{
+    FALCOR_CHECK(bytes < mMemoryLimitMiB * 1024ull * 1024, "{} exceeds memoryLimitMiB", stage);
+#if defined(_WIN32) && FALCOR_HAS_D3D12
+    if (mpDevice->getType() == Device::D3D12)
+    {
+        Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+        Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter;
+        auto device = mpDevice->getNativeHandle().as<ID3D12Device*>();
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
+            SUCCEEDED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))))
+        {
+            DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+            if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
+            {
+                mGpuBudgetBytes = info.Budget;
+                mGpuUsageBytes = info.CurrentUsage;
+                uint64_t available = info.Budget > info.CurrentUsage ? info.Budget - info.CurrentUsage : 0;
+                FALCOR_CHECK(
+                    bytes + 64ull * 1024 * 1024 < available,
+                    "{} needs {:.0f} MiB, GPU budget has {:.0f} MiB free. Increase cellSize or reduce ROMA "
+                    "resolution/directions.",
+                    stage,
+                    double(bytes) / (1024 * 1024),
+                    double(available) / (1024 * 1024)
+                );
+            }
+        }
+    }
+#endif
+}
+void RayTraversalExperiment::rebuild()
+{
+    releaseData();
+}
+ref<ComputePass> RayTraversalExperiment::program(const std::string& file, const std::string& entry, bool scene)
+{
+    scene = scene || file == "Build.cs.slang";
+    std::string key = file + ":" + entry;
+    if (!mPrograms.count(key))
+    {
+        ProgramDesc desc;
+        if (scene)
+        {
+            desc.addShaderModules(mpScene->getShaderModules());
+            desc.addTypeConformances(mpScene->getTypeConformances());
+        }
+        desc.addShaderLibrary((kShaderDir / file).string()).csEntry(entry);
+        mPrograms[key] = ComputePass::create(mpDevice, desc, scene ? mpScene->getSceneDefines() : DefineList{}, true);
+    }
+    return mPrograms[key];
+}
+void RayTraversalExperiment::bindBuild(const ShaderVar& v)
+{
+    auto cb = v["BuildCB"];
+    cb["gDims"] = mDims;
+    cb["gCell"] = mCellSize;
+    cb["gLo"] = mLo;
+    cb["gTriangleCount"] = mTriangleCount;
+    cb["gInstanceCount"] = mInstanceCount;
+    bufferIfPresent(v, "gOcc", mpOccupancy);
+}
+void RayTraversalExperiment::bindGrid(const ShaderVar& v, uint2 dim)
+{
+    auto cb = v["GridCB"];
+    cb["gDims"] = mDims;
+    cb["gCell"] = mCellSize;
+    cb["gLo"] = mLo;
+    cb["gFrameDim"] = dim;
+    cb["gLevelCount"] = mLevelCount;
+    cb["gRomaAngular"] = mRomaAngular;
+    cb["gRomaSplit"] = mRomaSplit;
+    cb["gLevelInfo"].setBlob(mLevelInfo, sizeof(mLevelInfo));
+    cb["gPackedOffsets"] = mPackedOffsets;
+    bufferIfPresent(v, "occupied", mpOccupancy);
+    bufferIfPresent(v, "hierarchy", mpHierarchy);
+    bufferIfPresent(v, "packed", mpPacked);
+    bufferIfPresent(v, "views", mpViews);
+    bufferIfPresent(v, "atlas0", mpRoma[0]);
+    bufferIfPresent(v, "atlas1", mpRoma[1]);
+    bufferIfPresent(v, "atlas2", mpRoma[2]);
+    bufferIfPresent(v, "brixBricks", mpBrixBricks);
+    bufferIfPresent(v, "brixMiddle", mpBrixMiddle);
+    bufferIfPresent(v, "brixTop", mpBrixTop);
+    auto f = v.findMember("field");
+    if (f.isValid())
+        f = (mAlgorithm == 10 || mAlgorithm == 12 || mAlgorithm == 14) ? mpBrixAtlas : mpField;
+    auto sampler = v.findMember("field_sampler");
+    if (sampler.isValid())
+        sampler = mpSampler;
+}
+void RayTraversalExperiment::linearDispatch(RenderContext* c, const ref<ComputePass>& p, uint64_t count)
+{
+    uint32_t groups = uint32_t((count + 255) / 256);
+    p->execute(c, uint3(std::min(groups, 65535u) * 256, (groups + 65534) / 65535, 1));
+}
+double RayTraversalExperiment::measure(RenderContext* c, const std::function<void()>& f)
+{
+    if (!mTiming)
+    {
+        f();
+        return 0;
+    }
+    auto t = GpuTimer::create(mpDevice);
+    t->begin();
+    f();
+    t->end();
+    t->resolve();
+    c->submit(true);
+    return t->getElapsedTime();
+}
+void RayTraversalExperiment::buildBase(RenderContext* c)
+{
+    releaseData();
+    // Rebuilds are explicit/heavy. Finish old frame fences before allocating a
+    // second dense field; endFrame alone may leave deferred releases pending.
+    mpDevice->wait();
+    mpDevice->wait();
+    auto bounds = mpScene->getSceneBounds();
+    mLo = bounds.minPoint - float(mPadding) * mCellSize;
+    mDims = uint3(ceil((bounds.maxPoint + float(mPadding) * mCellSize - mLo) / mCellSize)) + uint3(1);
+    mVoxelCount = volume(mDims);
+    FALCOR_CHECK(mVoxelCount > 0 && mVoxelCount < 0xffffffffull, "Grid exceeds 32-bit indexing; increase cellSize");
+    FALCOR_CHECK((mVoxelCount + 31) / 32 * 4 < mMemoryLimitMiB * 1024ull * 1024, "Occupancy exceeds memoryLimitMiB");
+    checkAllocation((mVoxelCount + 31) / 32 * 4, "Occupancy");
+    std::vector<uint4> instances;
+    uint64_t triangles = 0;
+    for (uint32_t i = 0; i < mpScene->getGeometryInstanceCount(); i++)
+    {
+        auto instance = mpScene->getGeometryInstance(i);
+        if (instance.getType() != Scene::GeometryType::TriangleMesh)
+            continue;
+        auto count = mpScene->getMesh(MeshID(instance.geometryID)).getTriangleCount();
+        if (count)
+        {
+            instances.push_back(uint4(i, uint32_t(triangles), count, 0));
+            triangles += count;
+        }
+    }
+    FALCOR_CHECK(triangles > 0 && triangles < 0xffffffffull, "Experiment requires triangle meshes with 32-bit triangle addressing");
+    mTriangleCount = uint32_t(triangles);
+    mInstanceCount = uint32_t(instances.size());
+    mpInstances = mpDevice->createStructuredBuffer(
+        sizeof(uint4), mInstanceCount, ResourceBindFlags::ShaderResource, MemoryType::DeviceLocal, instances.data()
+    );
+    mpOccupancy = mpDevice->createStructuredBuffer(4, uint32_t((mVoxelCount + 31) / 32));
+    auto pass = program("Build.cs.slang", "voxelize", true);
+    auto v = pass->getRootVar();
+    bindBuild(v);
+    v["gInstances"] = mpInstances;
+    mpScene->bindShaderData(v["gScene"]);
+    mVoxelMs = measure(
+        c,
+        [&]()
+        {
+            c->clearUAV(mpOccupancy->getUAV().get(), uint4(0));
+            pass->execute(c, uint3(std::min(mTriangleCount, 65535u) * 8, ((mTriangleCount + 65534) / 65535) * 8, 1));
+            c->uavBarrier(mpOccupancy.get());
+        }
+    );
+    mDirty = false;
+    mBuildCount++;
+    mFieldMs = 0;
+    mStructureMs = 0;
+    mBinaryMs = 0;
+    mPackedMs = 0;
+    mRomaMs = 0;
+}
+void RayTraversalExperiment::buildSDF(RenderContext* c)
+{
+    if (mpField)
+        return;
+    checkAllocation(mVoxelCount * 9, "SDF field and JFA scratch");
+    uint32_t split = uint32_t((mVoxelCount + 1) / 2), second = uint32_t(mVoxelCount - split);
+    ref<Buffer> seeds[2][2];
+    for (auto& pair : seeds)
+    {
+        pair[0] = mpDevice->createStructuredBuffer(4, split);
+        pair[1] = mpDevice->createStructuredBuffer(4, std::max(1u, second));
+    }
+    mpField = mpDevice->createTexture3D(
+        mDims.x,
+        mDims.y,
+        mDims.z,
+        ResourceFormat::R8Unorm,
+        1,
+        nullptr,
+        ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess
+    );
+    auto init = program("Build.cs.slang", "initialize"), jump = program("Build.cs.slang", "jump"),
+         store = program("Build.cs.slang", "store");
+    for (auto p : {init, jump, store})
+    {
+        auto v = p->getRootVar();
+        bindBuild(v);
+        v["BuildCB"]["gSeedSplit"] = split;
+    }
+    auto vi = init->getRootVar();
+    vi["gSeedOut"] = seeds[0][0];
+    vi["gSeedOut1"] = seeds[0][1];
+    uint32_t current = 0;
+    mFieldMs = measure(
+        c,
+        [&]()
+        {
+            init->execute(c, mDims);
+            c->uavBarrier(seeds[0][0].get());
+            c->uavBarrier(seeds[0][1].get());
+            uint32_t step = 1;
+            while (step < std::max({mDims.x, mDims.y, mDims.z}))
+                step *= 2;
+            std::vector<uint32_t> steps;
+            for (step /= 2; step; step /= 2)
+                steps.push_back(step);
+            steps.push_back(1);
+            for (auto s : steps)
+            {
+                auto v = jump->getRootVar();
+                v["BuildCB"]["gStep"] = s;
+                v["gSeedIn"] = seeds[current][0];
+                v["gSeedIn1"] = seeds[current][1];
+                v["gSeedOut"] = seeds[1 - current][0];
+                v["gSeedOut1"] = seeds[1 - current][1];
+                jump->execute(c, mDims);
+                current = 1 - current;
+                c->uavBarrier(seeds[current][0].get());
+                c->uavBarrier(seeds[current][1].get());
+            }
+            auto v = store->getRootVar();
+            v["gSeedIn"] = seeds[current][0];
+            v["gSeedIn1"] = seeds[current][1];
+            v["gField"] = mpField;
+            store->execute(c, mDims);
+        }
+    );
+    for (auto p : {init, jump, store})
+        for (const char* name : {"gSeedIn", "gSeedIn1", "gSeedOut", "gSeedOut1"})
+            bufferIfPresent(p->getRootVar(), name, nullptr);
+    // GFX may retain specialized root shader objects containing old bindings.
+    // Drop the whole scratch dispatch vars, not just their current buffer fields.
+    mPrograms.erase("Build.cs.slang:initialize");
+    mPrograms.erase("Build.cs.slang:jump");
+    mPrograms.erase("Build.cs.slang:store");
+    Sampler::Desc desc;
+    desc.setFilterMode(TextureFilteringMode::Linear, TextureFilteringMode::Linear, TextureFilteringMode::Point);
+    desc.setAddressingMode(TextureAddressingMode::Clamp, TextureAddressingMode::Clamp, TextureAddressingMode::Clamp);
+    mpSampler = mpDevice->createSampler(desc);
+    mScratchFrames = 4;
+}
+void RayTraversalExperiment::buildBinary(RenderContext* c)
+{
+    if (mpHierarchy)
+        return;
+    uint3 shape = mDims;
+    uint32_t offset = 0;
+    mLevelCount = 0;
+    do
+    {
+        shape = divided(shape, 2);
+        mLevelInfo[mLevelCount++] = uint4(shape, offset);
+        offset += uint32_t(volume(shape));
+    } while (mLevelCount < 6 && any(shape > uint3(1)));
+    checkAllocation(uint64_t(offset) * 4, "HDDA hierarchy");
+    mpHierarchy = mpDevice->createStructuredBuffer(4, offset);
+    auto p = program("Build.cs.slang", "reduceBinary");
+    auto v = p->getRootVar();
+    bindBuild(v);
+    v["gTree"] = mpHierarchy;
+    mStructureMs = measure(
+        c,
+        [&]()
+        {
+            uint3 previous = mDims;
+            uint32_t src = 0;
+            for (uint32_t l = 0; l < mLevelCount; l++)
+            {
+                uint4 info = mLevelInfo[l];
+                auto cb = v["BuildCB"];
+                cb["gSourceShape"] = previous;
+                cb["gDestinationShape"] = uint3(info.x, info.y, info.z);
+                cb["gSourceOffset"] = src;
+                cb["gDestinationOffset"] = info.w;
+                cb["gSourceEdge"] = l ? 2u : 1u;
+                linearDispatch(c, p, volume(uint3(info.x, info.y, info.z)));
+                c->uavBarrier(mpHierarchy.get());
+                previous = uint3(info.x, info.y, info.z);
+                src = info.w;
+            }
+        }
+    );
+    mBinaryMs = mStructureMs;
+}
+void RayTraversalExperiment::buildPacked(RenderContext* c)
+{
+    if (mpPacked)
+        return;
+    uint32_t offset = uint32_t(volume(divided(mDims, 4))) * 2;
+    for (uint32_t l = 0, edge = 8; l < 4; l++, edge *= 2)
+    {
+        mPackedOffsets[l] = offset;
+        offset += uint32_t((volume(divided(mDims, edge)) + 31) / 32);
+    }
+    checkAllocation(uint64_t(offset) * 4, "Packed HDDA hierarchy");
+    mpPacked = mpDevice->createStructuredBuffer(4, offset);
+    auto leaf = program("Build.cs.slang", "packLeaves"), reduce = program("Build.cs.slang", "reducePacked");
+    for (auto p : {leaf, reduce})
+    {
+        auto v = p->getRootVar();
+        bindBuild(v);
+        v["gTree"] = mpPacked;
+    }
+    mStructureMs = measure(
+        c,
+        [&]()
+        {
+            auto v = leaf->getRootVar();
+            v["BuildCB"]["gDestinationShape"] = divided(mDims, 4);
+            linearDispatch(c, leaf, volume(divided(mDims, 4)));
+            c->uavBarrier(mpPacked.get());
+            for (uint32_t l = 0, edge = 8; l < 4; l++, edge *= 2)
+            {
+                v = reduce->getRootVar();
+                auto cb = v["BuildCB"];
+                cb["gSourceShape"] = divided(mDims, edge / 2);
+                cb["gDestinationShape"] = divided(mDims, edge);
+                cb["gSourceEdge"] = edge / 2;
+                cb["gSourceOffset"] = l ? mPackedOffsets[l - 1] : 0;
+                cb["gDestinationOffset"] = mPackedOffsets[l];
+                linearDispatch(c, reduce, (volume(divided(mDims, edge)) + 31) / 32);
+                c->uavBarrier(mpPacked.get());
+            }
+        }
+    );
+    mPackedMs = mStructureMs;
+}
+void RayTraversalExperiment::buildROMA(RenderContext* c)
+{
+    if (mpViews)
+        return;
+    struct Record
+    {
+        float4 right, up, forward, lo;
+        uint4 shape;
+    };
+    static_assert(sizeof(Record) == 80);
+    std::vector<Record> records;
+    uint64_t offset = 0;
+    mRomaMaxWords = 0;
+    for (uint32_t i = 0; i < mRomaAngular * mRomaAngular; i++)
+    {
+        const float* data = mRomaAngular == 4 ? kRoma4[i] : kRoma8[i];
+        Record r{};
+        r.right = float4(data[0], data[1], data[2], 1);
+        r.up = float4(data[3], data[4], data[5], 1);
+        r.forward = float4(data[6], data[7], data[8], 1);
+        const float3 basis[3] = {
+            float3(r.right.x, r.right.y, r.right.z), float3(r.up.x, r.up.y, r.up.z), float3(r.forward.x, r.forward.y, r.forward.z)
+        };
+        uint3 shape;
+        for (uint32_t axis = 0; axis < 3; axis++)
+        {
+            double extent = 0;
+            for (uint32_t a = 0; a < 3; a++)
+                extent += std::abs(double(basis[axis][a])) * double(mDims[a]) * .5;
+            r.lo[axis] = float(std::floor(-extent)) - 1;
+            shape[axis] = uint32_t(std::ceil(extent) - double(r.lo[axis]) + 1);
+        }
+        if (mRomaResolution)
+        {
+            r.right.w = float(shape.x) / mRomaResolution;
+            r.up.w = float(shape.y) / mRomaResolution;
+            r.forward.w = float(shape.z) / mRomaResolution;
+            shape = uint3(mRomaResolution);
+        }
+        uint64_t words = uint64_t(shape.x) * shape.y * ((shape.z + 31) / 32);
+        FALCOR_CHECK(offset + words < 0xffffffffull, "ROMA exceeds 32-bit addressing");
+        r.shape = uint4(shape, uint32_t(offset));
+        records.push_back(r);
+        offset += words;
+        mRomaMaxWords = std::max(mRomaMaxWords, uint32_t(words));
+    }
+    mRomaBytes = offset * 4 + records.size() * sizeof(Record);
+    FALCOR_CHECK(mRomaBytes < mMemoryLimitMiB * 1024ull * 1024, "ROMA exceeds memoryLimitMiB; increase cellSize or set romaResolution");
+    checkAllocation(mRomaBytes, "ROMA atlas");
+    mRomaSplit = uint32_t(std::min(offset, 536870880ull));
+    FALCOR_CHECK(offset <= uint64_t(mRomaSplit) * 3, "ROMA exceeds three 2GiB buffers");
+    for (uint32_t i = 0; i < 3; i++)
+    {
+        uint64_t start = uint64_t(i) * mRomaSplit;
+        uint32_t count = offset > start ? uint32_t(std::min(uint64_t(mRomaSplit), offset - start)) : 1;
+        mpRoma[i] = mpDevice->createStructuredBuffer(4, count);
+    }
+    mpViews = mpDevice->createStructuredBuffer(
+        sizeof(Record), uint32_t(records.size()), ResourceBindFlags::ShaderResource, MemoryType::DeviceLocal, records.data()
+    );
+    auto p = program("BuildROMA.cs.slang", "main");
+    auto v = p->getRootVar();
+    v["RomaCB"]["gDims"] = mDims;
+    v["RomaCB"]["gSplit"] = mRomaSplit;
+    v["occupied"] = mpOccupancy;
+    v["views"] = mpViews;
+    v["atlas0"] = mpRoma[0];
+    v["atlas1"] = mpRoma[1];
+    v["atlas2"] = mpRoma[2];
+    uint32_t groups = (mRomaMaxWords + 255) / 256;
+    mStructureMs =
+        measure(c, [&]() { p->execute(c, uint3(std::min(groups, 65535u) * 256, (groups + 65534) / 65535, uint32_t(records.size()))); });
+    mRomaMs = mStructureMs;
+}
+void RayTraversalExperiment::buildBrixelizer(RenderContext* c)
+{
+    if (mpBrixAtlas)
+        return;
+    const uint3 bd = (mDims + uint3(5)) / 7u, md = divided(bd, 4), td = divided(bd, 16);
+    const uint64_t treeBytes = volume(bd) * 8 + volume(md) * 4 + volume(td) * 32;
+    checkAllocation(treeBytes, "Brixelizer AABB tree");
+    mpBrixBricks = mpDevice->createStructuredBuffer(8, uint32_t(volume(bd)));
+    mpBrixMiddle = mpDevice->createStructuredBuffer(4, uint32_t(volume(md)));
+    mpBrixTop = mpDevice->createStructuredBuffer(32, uint32_t(volume(td)));
+    auto counter = mpDevice->createStructuredBuffer(4, 2);
+    auto classify = program("BuildBrixelizer.cs.slang", "classify");
+    auto setup = [&](const ref<ComputePass>& pass)
+    {
+        auto v = pass->getRootVar();
+        v["BrixBuildCB"]["gDims"] = mDims;
+        v["BrixBuildCB"]["gAtlasTiles"] = mBrixAtlasDims / 8u;
+        bufferIfPresent(v, "bricks", mpBrixBricks);
+        bufferIfPresent(v, "middle", mpBrixMiddle);
+        bufferIfPresent(v, "top", mpBrixTop);
+        bufferIfPresent(v, "counter", counter);
+        auto f = v.findMember("field");
+        if (f.isValid())
+            f = mpField;
+        auto a = v.findMember("atlas");
+        if (a.isValid())
+            a = mpBrixAtlas;
+    };
+    setup(classify);
+    mBrixMs = measure(
+        c,
+        [&]()
+        {
+            c->clearUAV(counter->getUAV().get(), uint4(0));
+            classify->execute(c, bd * 4u);
+        }
+    );
+    auto start = std::chrono::steady_clock::now();
+    mBrixActive = counter->getElement<uint32_t>(0);
+    mBrixCounterReadbackMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    auto power2 = [](double x)
+    {
+        uint32_t n = 1;
+        while (n < uint32_t(std::max(1., std::ceil(x))))
+            n *= 2;
+        return n;
+    };
+    uint32_t ax = std::max(32u, power2(std::cbrt(double(std::max(1u, mBrixActive)))));
+    uint32_t ay = power2(std::sqrt(double(std::max(1u, mBrixActive)) / ax));
+    uint32_t az = power2(double(std::max(1u, mBrixActive)) / (uint64_t(ax) * ay));
+    mBrixAtlasDims = uint3(ax, ay, az) * 8u;
+    FALCOR_CHECK(all(mBrixAtlasDims <= uint3(2048)), "Brixelizer atlas exceeds 3D texture limit");
+    mBrixBytes = treeBytes + volume(mBrixAtlasDims);
+    FALCOR_CHECK(mBrixBytes < mMemoryLimitMiB * 1024ull * 1024, "Brixelizer exceeds memoryLimitMiB");
+    checkAllocation(volume(mBrixAtlasDims), "Brixelizer R8 atlas");
+    mpBrixAtlas = mpDevice->createTexture3D(
+        mBrixAtlasDims.x,
+        mBrixAtlasDims.y,
+        mBrixAtlasDims.z,
+        ResourceFormat::R8Unorm,
+        1,
+        nullptr,
+        ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess
+    );
+    auto middle = program("BuildBrixelizer.cs.slang", "build_middle"), top = program("BuildBrixelizer.cs.slang", "build_top"),
+         fill = program("BuildBrixelizer.cs.slang", "fill_atlas");
+    for (auto pass : {middle, top, fill})
+        setup(pass);
+    mBrixMs += measure(
+        c,
+        [&]()
+        {
+            middle->execute(c, md);
+            top->execute(c, td);
+            fill->execute(c, bd * 4u);
+        }
+    );
+    if (mBrixActive)
+    {
+        auto verify = program("BuildBrixelizer.cs.slang", "verify_atlas");
+        setup(verify);
+        c->clearUAV(counter->getUAV().get(), uint4(0));
+        verify->execute(c, uint3(8192, 1, 1));
+        auto counts = counter->getElements<uint32_t>();
+        mBrixChecked = counts[1];
+        FALCOR_CHECK(counts[0] == 0 && mBrixChecked == 8192, "Brixelizer atlas byte validation failed: {} / {}", counts[0], mBrixChecked);
+    }
+}
+
+void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
+{
+    if (!mEnabled)
+        return;
+    if (!mpScene)
+    {
+        mStatus = "No scene";
+        return;
+    }
+    if (mRetireFrames)
+    {
+        mRetireFrames--;
+        mStatus = "Retiring previous experiment resources";
+        return;
+    }
+    if (mScratchFrames)
+        mScratchFrames--;
+    auto updates = mpScene->getUpdates();
+    if (is_set(updates, IScene::UpdateFlags::GeometryChanged) || is_set(updates, IScene::UpdateFlags::GeometryMoved) ||
+        is_set(updates, IScene::UpdateFlags::MeshesChanged))
+        mDirty = true;
+    if (is_set(updates, IScene::UpdateFlags::RecompileNeeded))
+    {
+        releaseData();
+        mDirty = true;
+    }
+    if (mDirty && mpOccupancy)
+    {
+        releaseData();
+        mStatus = "Retiring outdated scene grid";
+        return;
+    }
+    try
+    {
+        auto result = data.getTexture("result"), color = data.getTexture("color");
+        if (!result)
+            return;
+        uint2 dim(result->getWidth(), result->getHeight());
+        if (mAlgorithm != 8 && mDirty)
+        {
+            buildBase(c);
+            // The base dispatch replaces the previous heavy compute root.
+            // Retire that binding before allocating another dense JFA field.
+            mRetireFrames = 4;
+            mStatus = "Retiring old bindings after base voxelization";
+            return;
+        }
+        if (mAlgorithm <= 1)
+            buildSDF(c);
+        else if (mAlgorithm == 3)
+            buildBinary(c);
+        else if (mAlgorithm == 4 || mAlgorithm == 5)
+            buildPacked(c);
+        else if (mAlgorithm == 6 || mAlgorithm == 7)
+        {
+            if (!mpViews && mScratchFrames)
+            {
+                mStatus = "Retiring JFA scratch before ROMA allocation";
+                return;
+            }
+            buildROMA(c);
+        }
+        if (mAlgorithm >= 10)
+        {
+            buildSDF(c);
+            if (!mpBrixAtlas && mScratchFrames)
+            {
+                mStatus = "Retiring JFA scratch before Brixelizer atlas";
+                return;
+            }
+            buildBrixelizer(c);
+        }
+        if (!mpTrace)
+        {
+            const std::string key = std::to_string(mAlgorithm) + ":" + std::to_string(mOmega) + ":" + std::to_string(mPackedFull) + ":" +
+                                    std::to_string(mAnyHit);
+            if (mTracePrograms.count(key))
+                mpTrace = mTracePrograms[key];
+            else
+            {
+                ProgramDesc desc;
+                if (mAlgorithm == 8)
+                {
+                    desc.addShaderModules(mpScene->getShaderModules());
+                    desc.addTypeConformances(mpScene->getTypeConformances());
+                }
+                desc.addShaderLibrary((kShaderDir / "Trace.cs.slang").string()).csEntry("main");
+                DefineList defs;
+                if (mAlgorithm == 8)
+                    defs.add(mpScene->getSceneDefines());
+                defs.add("BRIXEL_ATLAS_X", std::to_string(mBrixAtlasDims.x));
+                defs.add("BRIXEL_ATLAS_Y", std::to_string(mBrixAtlasDims.y));
+                defs.add("BRIXEL_ATLAS_Z", std::to_string(mBrixAtlasDims.z));
+                defs.add("ALGORITHM", std::to_string(mAlgorithm));
+                defs.add("SDF_OMEGA", std::to_string(mOmega));
+                defs.add("PACKED_FULL_LEVELS", mPackedFull ? "true" : "false");
+                defs.add("ROMA_ANY_HIT", mAnyHit ? "true" : "false");
+                mpTrace = ComputePass::create(mpDevice, desc, defs, true);
+                mTracePrograms[key] = mpTrace;
+            }
+        }
+        auto v = mpTrace->getRootVar();
+        bindGrid(v, dim);
+        v["CameraCB"]["gCameraData"].setBlob(mpScene->getCamera()->getData());
+        v["gResult"] = result;
+        if (mAlgorithm == 8)
+            mpScene->bindShaderDataForRaytracing(c, v["gScene"]);
+        mTraceMs = measure(c, [&]() { mpTrace->execute(c, uint3(dim, 1)); });
+        mTraceCount++;
+        mpLastResult = result;
+        mVisualizeMs = 0;
+        if (color)
+        {
+            if (!mpVisualize)
+                mpVisualize = program("Visualize.cs.slang", "main");
+            auto vis = mpVisualize->getRootVar();
+            vis["DisplayCB"]["gFrameDim"] = dim;
+            vis["DisplayCB"]["gDisplay"] = mDisplay;
+            vis["DisplayCB"]["gDepthScale"] = mDepthScale;
+            vis["gResult"] = result;
+            vis["gColor"] = color;
+            mVisualizeMs = measure(c, [&]() { mpVisualize->execute(c, uint3(dim, 1)); });
+        }
+        mTotalMs = mTraceMs + mVisualizeMs;
+        mStatus = "Ready";
+    }
+    catch (const std::exception& e)
+    {
+        logError("RayTraversalExperiment: {}", e.what());
+        mStatus = std::string(e.what()).substr(0, std::string(e.what()).find('\n'));
+        releaseData();
+        mEnabled = false;
+        // Fail closed; no scene or upstream resources have been modified.
+    }
+}
+Properties RayTraversalExperiment::getStatistics() const
+{
+    Properties p = getProperties();
+    p["status"] = mStatus;
+    p["dimensions"] = mDims;
+    p["fieldLo"] = mLo;
+    p["triangles"] = mTriangleCount;
+    double structure = mAlgorithm == 3
+                           ? mBinaryMs
+                           : ((mAlgorithm == 4 || mAlgorithm == 5) ? mPackedMs : ((mAlgorithm == 6 || mAlgorithm == 7) ? mRomaMs : 0.));
+    if (mAlgorithm >= 10)
+        structure = mBrixMs;
+    p["brixelizerBuildMs"] = mBrixMs;
+    p["brixelizerBytes"] = mBrixBytes;
+    p["brixelizerActiveBricks"] = mBrixActive;
+    p["brixelizerAtlasDimensions"] = mBrixAtlasDims;
+    p["brixelizerAtlasCheckedSamples"] = mBrixChecked;
+    p["brixelizerCounterReadbackMs"] = mBrixCounterReadbackMs;
+    p["voxelizationMs"] = mVoxelMs;
+    p["jfaAndEncodingMs"] = mFieldMs;
+    p["structureMs"] = structure;
+    p["traceMs"] = mTraceMs;
+    p["visualizeMs"] = mVisualizeMs;
+    p["steadyPassMs"] = mTotalMs;
+    p["prepareGpuMs"] =
+        mAlgorithm == 8 ? 0. : (mVoxelMs + (mAlgorithm <= 1 ? mFieldMs : (mAlgorithm >= 10 ? mFieldMs + structure : structure)));
+    p["buildCount"] = mBuildCount;
+    p["traceCount"] = mTraceCount;
+    p["romaBytes"] = mRomaBytes;
+    p["hasOccupancy"] = bool(mpOccupancy);
+    p["gpuBudgetMiB"] = double(mGpuBudgetBytes) / (1024 * 1024);
+    p["gpuUsageBeforeAllocationMiB"] = double(mGpuUsageBytes) / (1024 * 1024);
+    return p;
+}
+void RayTraversalExperiment::saveResults(const std::string& filename)
+{
+    FALCOR_CHECK(mEnabled && mpLastResult, "No active experiment output to save");
+    auto bytes = mpDevice->getRenderContext()->readTextureSubresource(mpLastResult.get(), 0);
+    std::ofstream f(filename, std::ios::binary);
+    FALCOR_CHECK(f.good(), "Can't write '{}'", filename);
+    f.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+    FALCOR_CHECK(f.good(), "Failed writing '{}'", filename);
+}
+void RayTraversalExperiment::renderUI(Gui::Widgets& w)
+{
+    bool enabled = mEnabled;
+    if (w.checkbox("Enable experiment", enabled))
+        setEnabled(enabled);
+    w.text("Independent outputs; scene/camera and upstream rendering are read-only.");
+    w.text(mStatus);
+    if (!mEnabled)
+        return;
+    Gui::DropdownList list;
+    for (uint32_t i = 0; i < std::size(kAlgorithms); i++)
+        list.push_back({i, kAlgorithms[i]});
+    uint32_t algorithm = mAlgorithm;
+    if (w.dropdown("Algorithm", list, algorithm))
+        setAlgorithm(kAlgorithms[algorithm]);
+    float cell = mCellSize;
+    if (w.var("Cell size", cell, .001f, 100.f, .01f))
+        setCellSize(cell);
+    float omega = mOmega;
+    if (w.var("SDF omega", omega, 1.f, 1.99f, .01f))
+        setOmega(omega);
+    if (w.checkbox("Full packed levels", mPackedFull))
+        mpTrace = nullptr;
+    if (w.checkbox("ROMA any-hit", mAnyHit))
+        mpTrace = nullptr;
+    Gui::DropdownList angles = {{4, "16 directions"}, {8, "64 directions"}};
+    if (w.dropdown("ROMA angular grid", angles, mRomaAngular))
+        rebuild();
+    if (w.var("ROMA resolution (0 = same cell)", mRomaResolution, 0u, 2048u))
+        rebuild();
+    w.checkbox("Synchronous GPU timing (benchmark only)", mTiming);
+    if (w.button("Rebuild experiment data"))
+        rebuild();
+    Gui::DropdownList display = {{0, "Depth"}, {1, "Visits"}};
+    w.dropdown("View", display, mDisplay);
+    w.text(mStatus);
+    w.text(fmt::format("Grid {} x {} x {}; trace {:.4f} ms", mDims.x, mDims.y, mDims.z, mTraceMs));
+}

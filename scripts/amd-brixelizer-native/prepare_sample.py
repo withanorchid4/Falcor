@@ -10,7 +10,10 @@ SDK=ROOT/'build/amd-native/FidelityFX-SDK'
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--mode',choices=['gi','direct','trace','normal','diffuse','specular'],default='gi')
+    p.add_argument('--mode',choices=['gi','direct','trace','trace-only','shaded','normal','diffuse','specular'],default='gi')
+    p.add_argument('--export-raw',action='store_true')
+    p.add_argument('--skip-gi-update',action='store_true')
+    p.add_argument('--float-output',action='store_true')
     p.add_argument('--brick-size',type=float,default=.2)
     p.add_argument('--end-cascade',type=int,default=7)
     p.add_argument('--solve-epsilon',type=float,default=.5)
@@ -33,8 +36,9 @@ def main():
     c['AntiLag2']=False
     c['RenderModuleOverrides']['SkyDomeRenderModule']['Hour']=12
     c['Content'].update(Scenes=[path.resolve().as_posix()],Camera='TraversalCamera',SceneExposure=1.5)
-    modes={'gi':0,'direct':0,'trace':1,'normal':1,'diffuse':3,'specular':4}
+    modes={'gi':0,'direct':0,'trace':1,'trace-only':1,'shaded':1,'normal':1,'diffuse':3,'specular':4}
     c['RenderModuleOverrides']['BrixelizerGIRenderModule']=dict(MeshUnitSize=a.brick_size,OutputMode=modes[a.mode],ExampleOutputType=3 if a.mode=='normal' else 0,EnableGI=a.mode!='direct',StartCascade=0,EndCascade=a.end_cascade,SolveEpsilon=a.solve_epsilon)
+    c['RenderModuleOverrides']['BrixelizerGIRenderModule'].update(ExportRaw=a.export_raw,TraceOnly=a.mode=='trace-only',SkipGIUpdate=a.skip_gi_update,FloatExampleOutput=a.float_output)
     (SDK/'bin/configs/brixelizergiconfig.json').write_text(json.dumps(config,indent=2))
     print(json.dumps(dict(scene=str(path),camera=cam,mode=a.mode,brick_world=a.brick_size,finest_sample_spacing=a.brick_size/7)))
 if __name__=='__main__':main()

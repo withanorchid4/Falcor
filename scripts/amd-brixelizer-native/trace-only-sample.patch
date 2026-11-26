@@ -1,0 +1,277 @@
+diff --git a/samples/brixelizergi/brixelizergirendermodule.cpp b/samples/brixelizergi/brixelizergirendermodule.cpp
+index 906634b..3a7d110 100644
+--- a/samples/brixelizergi/brixelizergirendermodule.cpp
++++ b/samples/brixelizergi/brixelizergirendermodule.cpp
+@@ -24,6 +24,11 @@
+ 
+ #include <functional>
+ #include <float.h>
++#include <fstream>
++#include "render/dx12/commandlist_dx12.h"
++#include "render/dx12/device_dx12.h"
++#include "render/dx12/gpuresource_dx12.h"
++#include "dxheaders/include/directx/d3dx12.h"
+ 
+ #include "core/backend_interface.h"
+ #include "core/components/meshcomponent.h"
+@@ -54,6 +59,19 @@ struct GIConstants
+ 
+ void BrixelizerGIRenderModule::Init(const json& initData)
+ {
++    // Experiment harness: expose existing UI controls through JSON for repeatable runs.
++    m_MeshUnitSize=initData.value("MeshUnitSize",m_MeshUnitSize);
++    m_OutputMode=static_cast<OutputMode>(initData.value("OutputMode",static_cast<int>(m_OutputMode)));
++    m_ExampleOutputType=static_cast<BrixelizerExampleOutputType>(initData.value("ExampleOutputType",static_cast<int>(m_ExampleOutputType)));
++    m_EnableGI=initData.value("EnableGI",m_EnableGI);
++    m_ExportRaw=initData.value("ExportRaw",false);
++    m_TraceOnly=initData.value("TraceOnly",false);
++    m_SkipGIUpdate=initData.value("SkipGIUpdate",false);
++    m_FloatExampleOutput=initData.value("FloatExampleOutput",false);
++    m_StartCascadeIdx=initData.value("StartCascade",m_StartCascadeIdx);
++    m_EndCascadeIdx=initData.value("EndCascade",m_EndCascadeIdx);
++    m_SdfSolveEps=initData.value("SolveEpsilon",m_SdfSolveEps);
++
+     m_PrevProjection = Mat4::Matrix4(0.0f);
+ 
+     m_pColorTarget        = GetFramework()->GetColorTargetForCallback(GetName());
+@@ -70,6 +88,16 @@ void BrixelizerGIRenderModule::Init(const json& initData)
+     m_pDebugVisualization = GetFramework()->GetRenderTexture(L"DebugVisualization");
+     m_pLitOutputCopy      = GetFramework()->GetRenderTexture(L"LitOutputCopy");
+ 
++    if (m_FloatExampleOutput) {
++        TextureDesc desc = m_pColorTarget->GetDesc();
++        desc.Name = L"Example RGBA32Float Result";
++        desc.Format = ResourceFormat::RGBA32_FLOAT;
++        desc.Flags = ResourceFlags::AllowUnorderedAccess;
++        m_pExampleFloatOutput = GetDynamicResourcePool()->CreateTexture(&desc, ResourceState::NonPixelShaderResource | ResourceState::PixelShaderResource);
++        desc.Name = L"Untimed A-B Raw Check";
++        m_pRawCheckOutput = GetDynamicResourcePool()->CreateTexture(&desc, ResourceState::UnorderedAccess);
++    }
++
+     // Create SDF atlas texture
+     {
+         TextureDesc desc      = {};
+@@ -164,6 +192,7 @@ void BrixelizerGIRenderModule::Init(const json& initData)
+ 
+         rootSigDesc.AddTextureUAVSet(0, ShaderBindStage::Compute, 1);
+ 
++        rootSigDesc.AddTextureUAVSet(1, ShaderBindStage::Compute, 1);
+         m_pExampleRootSignature = RootSignature::CreateRootSignature(L"BrixelizerExamplePass_RootSignature", rootSigDesc);
+ 
+         m_pExampleParameterSet = ParameterSet::CreateParameterSet(m_pExampleRootSignature);
+@@ -341,6 +370,35 @@ BrixelizerGIRenderModule::~BrixelizerGIRenderModule()
+ 
+     free(m_InitializationParameters.backendInterface.scratchBuffer);
+ 
++    // Untimed readback after all benchmark frames; tightly packed RGBA32Float.
++    if ((m_TraceOnly || m_ExportRaw) && m_pExampleFloatOutput) {
++        GetDevice()->FlushAllCommandQueues();
++        auto* resource = (m_ExportRaw ? m_pRawCheckOutput : m_pExampleFloatOutput)->GetResource();
++        auto* device = GetDevice()->GetImpl()->DX12Device();
++        auto desc = resource->GetImpl()->DX12Desc();
++        D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout = {};
++        UINT rows; UINT64 rowBytes, total;
++        device->GetCopyableFootprints(&desc, 0, 1, 0, &layout, &rows, &rowBytes, &total);
++        auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_READBACK);
++        auto buffer = CD3DX12_RESOURCE_DESC::Buffer(total);
++        ID3D12Resource* readback = nullptr;
++        CauldronThrowOnFail(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback)));
++        auto* cmd = GetDevice()->CreateCommandList(L"Untimed trace result export", CommandQueue::Graphics);
++        Barrier barrier = Barrier::Transition(resource, resource->GetCurrentResourceState(), ResourceState::CopySource);
++        ResourceBarrier(cmd, 1, &barrier);
++        auto dst = CD3DX12_TEXTURE_COPY_LOCATION(readback, layout);
++        auto src = CD3DX12_TEXTURE_COPY_LOCATION(const_cast<ID3D12Resource*>(resource->GetImpl()->DX12Resource()), 0);
++        cmd->GetImpl()->DX12CmdList()->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
++        CauldronThrowOnFail(cmd->GetImpl()->DX12CmdList()->Close());
++        ID3D12CommandList* commands[] = {cmd->GetImpl()->DX12CmdList()};
++        GetDevice()->GetImpl()->DX12CmdQueue(CommandQueue::Graphics)->ExecuteCommandLists(1, commands);
++        GetDevice()->FlushAllCommandQueues();
++        void* bytes = nullptr; D3D12_RANGE range = {0, static_cast<SIZE_T>(total)};
++        CauldronThrowOnFail(readback->Map(0, &range, &bytes));
++        std::ofstream output("native-trace-result.bin", std::ios::binary);
++        for (UINT y=0; y<rows; ++y) output.write(static_cast<const char*>(bytes)+layout.Offset+y*layout.Footprint.RowPitch, rowBytes);
++        readback->Unmap(0, nullptr); readback->Release(); delete cmd;
++    }
+     delete m_pExampleRootSignature;
+     delete m_pExampleParameterSet;
+     delete m_pExamplePipeline;
+@@ -371,7 +429,7 @@ void BrixelizerGIRenderModule::Execute(double deltaTime, CommandList* pCmdList)
+     if (m_InitializationParameters.cascadeDescs[1].voxelSize != m_MeshUnitSize * m_CascadeSizeRatio)
+         RecreateBrixelizerContext();
+ 
+-    if (m_InitColorHistory) {
++    if (m_InitColorHistory && !m_SkipGIUpdate) {
+         DeferredLighting(pCmdList, false);
+ 
+         CopyHistoryResources(pCmdList);
+@@ -392,15 +450,15 @@ void BrixelizerGIRenderModule::Execute(double deltaTime, CommandList* pCmdList)
+     // Restore the Cauldron resource view heaps.
+     SetAllResourceViewHeaps(pCmdList);
+ 
+-    UpdateBrixelizerGIContext(pCmdList);
+-
+-    SetAllResourceViewHeaps(pCmdList);
+-
+-    CopyHistoryResources(pCmdList);
++    if (!m_SkipGIUpdate) {
++        UpdateBrixelizerGIContext(pCmdList);
++        SetAllResourceViewHeaps(pCmdList);
++        CopyHistoryResources(pCmdList);
++    }
+ 
+     if (m_OutputMode != OutputMode::DebugVisualization)
+     {
+-        DeferredLighting(pCmdList, m_EnableGI);
++        if (!m_SkipGIUpdate) DeferredLighting(pCmdList, m_EnableGI);
+ 
+         // Dispatch the Brixelizer Example Shader.
+         if (m_OutputMode == OutputMode::ExampleShader)
+@@ -409,6 +467,17 @@ void BrixelizerGIRenderModule::Execute(double deltaTime, CommandList* pCmdList)
+             VisualizeGIDebug(pCmdList);
+     }
+ 
++    if(m_FrameIndex==120) {
++        FfxBrixelizerContextInfo info={};ffxBrixelizerGetContextInfo(&m_BrixelizerContext,&info);
++        json snapshot; snapshot["mesh_unit_size"]=m_MeshUnitSize;snapshot["solve_epsilon"]=m_SdfSolveEps;
++        snapshot["start_cascade"]=m_StartCascadeIdx;snapshot["end_cascade"]=m_EndCascadeIdx;
++        snapshot["cascades"]=json::array();
++        for(uint32_t i=0;i<FFX_BRIXELIZER_MAX_CASCADES;i++) {
++            auto& c=info.cascades[i];snapshot["cascades"].push_back({{"index",i},{"brick_world",c.voxel_size},
++                {"min",{c.grid_min[0],c.grid_min[1],c.grid_min[2]}},{"max",{c.grid_max[0],c.grid_max[1],c.grid_max[2]}},{"initialized",c.is_initialized}});
++        }
++        std::ofstream("native-context.json")<<snapshot.dump(2);
++    }
+     ++m_FrameIndex;
+ }
+ 
+@@ -888,15 +957,16 @@ void BrixelizerGIRenderModule::SetupDebugVisualization(FfxBrixelizerUpdateDescri
+ 
+ void BrixelizerGIRenderModule::DispatchExampleShader(cauldron::CommandList* pCmdList)
+ {
++    const Texture* output = m_pExampleFloatOutput ? m_pExampleFloatOutput : m_pColorTarget;
+     GPUScopedProfileCapture exampleMarker(pCmdList, L"Brixelizer Example");
+ 
+-    const ResourceState currentState = m_pColorTarget->GetResource()->GetCurrentResourceState();
++    const ResourceState currentState = output->GetResource()->GetCurrentResourceState();
+ 
+     if (currentState != ResourceState::UnorderedAccess)
+     {
+         Barrier barrier = currentState == ResourceState::UnorderedAccess
+-                              ? Barrier::UAV(m_pColorTarget->GetResource())
+-                              : Barrier::Transition(m_pColorTarget->GetResource(), currentState, ResourceState::UnorderedAccess);
++                              ? Barrier::UAV(output->GetResource())
++                              : Barrier::Transition(output->GetResource(), currentState, ResourceState::UnorderedAccess);
+ 
+         ResourceBarrier(pCmdList, 1, &barrier);
+     }
+@@ -910,7 +980,7 @@ void BrixelizerGIRenderModule::DispatchExampleShader(cauldron::CommandList* pCmd
+     constants.SolveEpsilon = m_SdfSolveEps;
+     constants.TMin         = m_TMin;
+     constants.TMax         = m_TMax;
+-    constants.State        = (uint32_t)m_ExampleOutputType;
++    constants.State        = m_TraceOnly ? 5u : (uint32_t)m_ExampleOutputType;
+ 
+     CameraComponent* camera            = GetScene()->GetCurrentCamera();
+     const Mat4&      inverseView       = camera->GetInverseView();
+@@ -928,6 +998,7 @@ void BrixelizerGIRenderModule::DispatchExampleShader(cauldron::CommandList* pCmd
+     if (m_ShowBrickOutlines)
+         constants.Flags |= BRIXELIZER_EXAMPLE_SHOW_BRICK_OUTLINES;
+ 
++    if (m_ExportRaw) constants.Flags |= 2u;
+     constants.Alpha = m_Alpha;
+ 
+     BufferAddressInfo exampleConstantBuffer = GetDynamicBufferPool()->AllocConstantBuffer(sizeof(constants), &constants);
+@@ -946,17 +1017,18 @@ void BrixelizerGIRenderModule::DispatchExampleShader(cauldron::CommandList* pCmd
+     for (uint32_t i = 0; i < _countof(m_pCascadeBrickMaps); ++i)
+         m_pExampleParameterSet->SetBufferSRV(m_pCascadeBrickMaps[i], 26 + i);
+ 
+-    m_pExampleParameterSet->SetTextureUAV(m_pColorTarget, ViewDimension::Texture2D, 0);
++    m_pExampleParameterSet->SetTextureUAV(output, ViewDimension::Texture2D, 0);
++    m_pExampleParameterSet->SetTextureUAV(m_pRawCheckOutput ? m_pRawCheckOutput : output, ViewDimension::Texture2D, 1);
+ 
+     m_pExampleParameterSet->Bind(pCmdList, m_pExamplePipeline);
+     SetPipelineState(pCmdList, m_pExamplePipeline);
+ 
+-    TextureDesc colorTargetDesc = m_pColorTarget->GetDesc();
++    TextureDesc colorTargetDesc = output->GetDesc();
+     Dispatch(pCmdList, (colorTargetDesc.Width + 7) / 8, (colorTargetDesc.Height + 7) / 8, 1);
+ 
+     // Render modules expect resources coming in/going out to be in a shader read state
+     {
+-        Barrier barriers[] = {Barrier::Transition(m_pColorTarget->GetResource(), ResourceState::UnorderedAccess, ResourceState::NonPixelShaderResource | ResourceState::PixelShaderResource)};
++        Barrier barriers[] = {Barrier::Transition(output->GetResource(), ResourceState::UnorderedAccess, ResourceState::NonPixelShaderResource | ResourceState::PixelShaderResource)};
+         ResourceBarrier(pCmdList, 1, barriers);
+     }
+ }
+@@ -1321,7 +1393,7 @@ void BrixelizerGIRenderModule::TextureLoadComplete(const std::vector<const cauld
+ void BrixelizerGIRenderModule::InitUI(cauldron::UISection* uiSection)
+ {
+     m_CommonUIElements.emplace_back(uiSection->RegisterUIElement<UIText>("Static Settings"));
+-    m_CommonUIElements.emplace_back(uiSection->RegisterUIElement<UISlider<float>>("Mesh Unit Size", m_MeshUnitSize, 1e-3f, 1.0f));
++    m_CommonUIElements.emplace_back(uiSection->RegisterUIElement<UISlider<float>>("Mesh Unit Size", m_MeshUnitSize, 1e-3f, 100.0f));
+     m_CommonUIElements.emplace_back(uiSection->RegisterUIElement<UISlider<float>>("Cascade Size Ratio", m_CascadeSizeRatio, 1.1f, 3.0f));
+ 
+     m_StaticUIElements.emplace_back(uiSection->RegisterUIElement<UIText>("Dynamic Settings"));
+diff --git a/samples/brixelizergi/brixelizergirendermodule.h b/samples/brixelizergi/brixelizergirendermodule.h
+index 809f039..8f239c5 100644
+--- a/samples/brixelizergi/brixelizergirendermodule.h
++++ b/samples/brixelizergi/brixelizergirendermodule.h
+@@ -174,6 +174,14 @@ private:
+     const cauldron::Texture*           m_pDebugVisualization        = nullptr;
+     const cauldron::Texture*           m_pLitOutputCopy             = nullptr;
+ 
++    // Sample-only benchmark controls; normal rendering remains the default.
++    bool m_ExportRaw = false;
++    const cauldron::Texture* m_pRawCheckOutput = nullptr;
++    bool m_TraceOnly = false;
++    bool m_SkipGIUpdate = false;
++    bool m_FloatExampleOutput = false;
++    const cauldron::Texture* m_pExampleFloatOutput = nullptr;
++
+     // Config
+     float                       m_MeshUnitSize             = 0.2f;
+     float                       m_CascadeSizeRatio         = 2.0f;
+diff --git a/samples/brixelizergi/shaders/brixelizergiexample.hlsl b/samples/brixelizergi/shaders/brixelizergiexample.hlsl
+index c3a7e49..c39fa6d 100644
+--- a/samples/brixelizergi/shaders/brixelizergiexample.hlsl
++++ b/samples/brixelizergi/shaders/brixelizergiexample.hlsl
+@@ -38,6 +38,7 @@ StructuredBuffer<FfxUInt32>        r_cascade_aabbtrees[24]  : register(t2);
+ StructuredBuffer<FfxUInt32>        r_cascade_brick_maps[24] : register(t26);
+ 
+ RWTexture2D<float4>                rw_output                : register(u0);
++RWTexture2D<float4> rw_raw_check : register(u1);
+ 
+ FfxFloat32x3 LoadCascadeAABBTreesFloat3(FfxUInt32 cascadeID, FfxUInt32 elementIndex)
+ { 
+@@ -119,7 +120,7 @@ void FfxBrixelizerDebugVisualization(uint2 pixelCoord)
+ {
+     uint width, height;
+     rw_output.GetDimensions(width, height);
+-    if (pixelCoord.x > width || pixelCoord.y > height) {
++    if (pixelCoord.x >= width || pixelCoord.y >= height) {
+         return;
+     }
+ 
+@@ -143,6 +144,13 @@ void FfxBrixelizerDebugVisualization(uint2 pixelCoord)
+ 
+     FfxBrixelizerHitRaw hit_payload;
+     bool hit = FfxBrixelizerTraverseRaw(ray_desc, hit_payload);
++    if (g_example_consts.Flags & 2u) rw_raw_check[pixelCoord] = float4(hit ? hit_payload.t : FLT_INF, float(hit_payload.iter_count), hit ? 1.0f : 0.0f, 0.0f);
++    // Exactly the same ray descriptor and raw SDK call as shaded Example.
++    // Store makes traversal observable. iter_count is SDK hierarchy visits, not SDF samples.
++    if (g_example_consts.State == 5u) {
++        rw_output[pixelCoord] = float4(hit ? hit_payload.t : FLT_INF, float(hit_payload.iter_count), hit ? 1.0f : 0.0f, 0.0f);
++        return;
++    }
+     float hit_dist = FLT_INF;
+ 
+     if (hit) {
+@@ -185,7 +193,7 @@ void FfxBrixelizerDebugVisualization(uint2 pixelCoord)
+         out_color = FFX_HeatmapGradient(float(hit_payload.iter_count) / float(64));
+     }
+ 
+-    float3 in_color = rw_output[pixelCoord].xyz;
++    float3 in_color = g_example_consts.Alpha < 1.0f ? rw_output[pixelCoord].xyz : float3(0, 0, 0);
+ 
+     rw_output[pixelCoord] = float4(lerp(in_color, out_color, g_example_consts.Alpha), 1.0f);
+ }

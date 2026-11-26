@@ -39,9 +39,30 @@
 
 后台运行隐藏窗口，不弹出交互控制；每次内容加载后预热120帧，测240帧，自动保存截图、配置、Cauldron日志和原生GPU计时。`-Mode`还支持`direct`、`normal`、`diffuse`、`specular`。同一RunName重复运行会保留旧时间戳文件，汇总采用最新一次。
 
+## 1126 trace-only公平对照
+
+新增`trace-only`，保持同一主射线生成及`FfxBrixelizerTraverseRaw`，仅写`float4(depth, iter_count, hit, 0)`；`shaded`保留原Example距离着色（不是额外光照/法线模式）。默认仍正常渲染。`-FloatOutput`使两者写独立RGBA32Float RT，匹配Falcor result，避免原HDR颜色格式差异；它不连接显示，故此模式截图不是结果验证。`-SkipGIUpdate`独立跳过GI更新、历史拷贝和延迟照明，但不跳过原生Brixelizer建场/更新；两者A/B必须一致设置。`-ExportRaw`用于单独质量检查，增加第二个UAV写入，**不要用于正式性能**。原始结果退出时无计时读回，保存在运行目录`native-trace-result.bin`。
+
+```powershell
+# 从项目根目录运行。三个独立进程/模式；原始输出保留在新的final目录。
+foreach($r in 1..3) {
+    foreach($mode in @('shaded','trace-only')) {
+        & scripts/amd-brixelizer-native/run_native.ps1 -Mode $mode -BrickSize 1.4 -EndCascade 0 -SkipGIUpdate -FloatOutput -RunName "$mode-final-1126-r$r"
+    }
+}
+# 独立验证运行，不混入性能样本
+& scripts/amd-brixelizer-native/run_native.ps1 -Mode shaded -BrickSize 1.4 -EndCascade 0 -SkipGIUpdate -FloatOutput -ExportRaw -RunName shaded-raw-1126
+& scripts/amd-brixelizer-native/run_native.ps1 -Mode trace-only -BrickSize 1.4 -EndCascade 0 -SkipGIUpdate -FloatOutput -ExportRaw -RunName trace-only-raw-1126
+.venv-sdf/Scripts/python.exe -I scripts/amd-brixelizer-native/compare_trace.py --output build/amd-native/trace-compare-1126/summary.json
+```
+
+`trace-only-sample.patch`保存完整sample差异，`trace_only_patch.py`检查并幂等应用（也兼容旧sample-harness版本）。旧补丁仅应用framework部分，新sample补丁替代旧sample部分。构建工具从项目目录传绝对SDK路径运行，Python用`-I`。SDK core不改。注意SDK `iter_count`混合顶/中层、砖访问及SDF采样，**不是Falcor的SDF samples**；SDK 32预算不包含砖内8采样。
+
+详见[1126新报告](../../实验报告/1126.AMD原生去着色与Falcor公平对比.md)。
+
 ## 补丁与计时范围
 
-`sample-harness.patch`只修改3个宿主文件：让已有UI参数可通过JSON配置；增加预热、关闭原生benchmark默认GPU限帧；导出原始GPU marker、整帧时间和级联边界；通过环境变量隐藏截图UI。SDK建场、GI核心和`ffx_brixelizer_trace_ops.h`保持原样。
+旧`sample-harness.patch`的原始版本只修改3个宿主文件（1126构建现在将其framework部分与新的完整sample补丁组合）：让已有UI参数可通过JSON配置；增加预热、关闭原生benchmark默认GPU限帧；导出原始GPU marker、整帧时间和级联边界；通过环境变量隐藏截图UI。SDK建场、GI核心和`ffx_brixelizer_trace_ops.h`保持原样。
 
 SDK原有JSON的`GPUTime`实际采用第一个marker，本场景是ComputeSkinning，不能当整帧。这里额外导出`NativeWholeFrameGpuMs`和`NativeRawGpuLabelsMs`，报告使用原始样本中位数。
 

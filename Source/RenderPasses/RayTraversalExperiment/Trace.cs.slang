@@ -18,6 +18,8 @@ RWTexture2D<float4> gResult;
 #include "FastHDDA.slang"
 #elif ALGORITHM <= 7
 #include "ROMA.slang"
+#elif ALGORITHM == 16
+#include "BrickRoma.slang"
 #elif ALGORITHM >= 10
 #include "Brixelizer.slang"
 #endif

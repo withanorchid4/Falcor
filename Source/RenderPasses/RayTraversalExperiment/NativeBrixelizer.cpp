@@ -24,6 +24,8 @@ struct NativeBrixelizer::Impl
     ref<Texture> atlas;
     ref<Buffer> bricks, scratch, trees[24], maps[24];
     ref<ComputePass> trace;
+    ref<ComputePass> diagnostic[6];
+    ref<Texture> oracle, witness;
     ref<Sampler> sampler;
     ref<Scene> scene;
     ref<Buffer> registeredVB, registeredIB;
@@ -132,6 +134,34 @@ void NativeBrixelizer::trace(RenderContext* c, const ref<Scene>& scene, const re
     v["gAtlas"]=m->atlas; v["gBricks"]=m->bricks; v["gSampler"]=m->sampler; v["gResult"]=output;
     for(uint32_t i=0;i<24;i++) { v["gTrees"][i]=m->trees[i]; v["gMaps"][i]=m->maps[i]; }
     m->trace->execute(c,uint3(output->getWidth(),output->getHeight(),1));
+}
+void NativeBrixelizer::traceDiagnostic(RenderContext* c, const ref<Scene>& scene, const ref<Texture>& output, uint32_t variant)
+{
+    FALCOR_CHECK(variant < 6, "Invalid diagnostic variant");
+    if (!m->oracle || m->oracle->getWidth()!=output->getWidth() || m->oracle->getHeight()!=output->getHeight())
+        m->oracle=m->device->createTexture2D(output->getWidth(),output->getHeight(),ResourceFormat::RGBA32Uint,1,1,nullptr,ResourceBindFlags::ShaderResource|ResourceBindFlags::UnorderedAccess);
+    if (!m->witness || m->witness->getWidth()!=output->getWidth() || m->witness->getHeight()!=output->getHeight())
+        m->witness=m->device->createTexture2D(output->getWidth(),output->getHeight(),ResourceFormat::R32Uint,1,1,nullptr,ResourceBindFlags::UnorderedAccess);
+    if (!m->diagnostic[variant]) {
+        ProgramDesc d; d.addShaderLibrary((std::filesystem::path(__FILE__).parent_path()/"NativeBrixelizerDiagnostic.cs.slang").string()).csEntry("main");
+        DefineList defs; defs.add("ABLATION_VARIANT",std::to_string(variant==5?0:variant)); defs.add("ABLATION_RECORD",variant==5?"1":"0");
+        m->diagnostic[variant]=ComputePass::create(m->device,d,defs,true);
+    }
+    auto pass=m->diagnostic[variant]; auto v=pass->getRootVar();
+    v["Params"]["gFrameDim"]=uint2(output->getWidth(),output->getHeight());
+    v["CameraCB"]["gCameraData"].setBlob(scene->getCamera()->getData());
+    if (variant!=4) {
+        FfxBrixelizerContextInfo info={}; check(ffxBrixelizerGetContextInfo(m->context.get(),&info));
+        v["gContext"].setBlob(info);
+        v["Params"]["gStart"]=m->config.startCascade+2*m->config.cascades; v["Params"]["gEnd"]=m->config.endCascade+2*m->config.cascades;
+        v["Params"]["gSolveEpsilon"]=m->config.solveEpsilon;
+        if (variant==2 || variant==3) v["Params"]["gDuplicateOffset"]=0.f;
+        v["gAtlas"]=m->atlas; v["gBricks"]=m->bricks; v["gSampler"]=m->sampler;
+        for(uint32_t i=0;i<24;i++) { v["gTrees"][i]=m->trees[i]; v["gMaps"][i]=m->maps[i]; }
+        if(variant==1 || variant==5) v["gOracle"]=m->oracle;
+        if(variant==3) v["gWitness"]=m->witness;
+    }
+    v["gResult"]=output; pass->execute(c,uint3(output->getWidth(),output->getHeight(),1));
 }
 Properties NativeBrixelizer::statistics() const
 {

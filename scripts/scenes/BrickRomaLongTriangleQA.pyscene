@@ -1,0 +1,8 @@
+from falcor import *
+b=sceneBuilder
+material=StandardMaterial('LongPlane')
+t=TriangleMesh()
+for p in [float3(-14,-7,0),float3(14,-7,0),float3(0,14,0)]:t.addVertex(p,float3(0,0,1),float2(0,0))
+t.addTriangle(0,1,2)
+mesh=b.addTriangleMesh(t,material);node=b.addNode('LongCrossBrickPlane');b.addMeshInstance(mesh,node)
+c=Camera('Camera');c.position=float3(0,0,8);c.target=float3(0,0,0);b.addCamera(c)

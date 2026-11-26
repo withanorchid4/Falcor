@@ -28,6 +28,10 @@ public:
     float getCellSize() const { return mCellSize; }
     void setOmega(float value);
     void rebuild();
+    int getNativeDiagnostic() const { return mNativeDiagnostic; }
+    void setNativeDiagnostic(int v) { FALCOR_CHECK(v >= -1 && v <= 5, "diagnostic must be -1..5"); mNativeDiagnostic=v; }
+    bool getNativeFreeze() const { return mNativeFreeze; }
+    void setNativeFreeze(bool v) { mNativeFreeze=v; }
     Properties getStatistics() const;
     void saveResults(const std::string& filename);
 
@@ -41,6 +45,13 @@ private:
     void buildPacked(RenderContext*);
     void buildROMA(RenderContext*);
     void buildBrixelizer(RenderContext*);
+    void buildBrickRoma(RenderContext*);
+    ref<Texture> mpSnapMasks;
+    ref<Buffer> mpSnapBases;
+    uint64_t mSnapPayload = 0, mSnapMetadata = 0, mSnapScratch = 0;
+    uint32_t mSnapReferences = 0, mSnapAtlasWidth = 0;
+    uint64_t mBaseBuildCount = 0;
+    bool mSnapValidation = false;
     double measure(RenderContext*, const std::function<void()>&);
     void linearDispatch(RenderContext*, const ref<ComputePass>&, uint64_t count);
     void releaseData();
@@ -50,6 +61,8 @@ private:
     NativeBrixelizer::Config mNativeConfig;
     double mNativeUpdateMs = 0;
 #endif
+    int mNativeDiagnostic = -1;
+    bool mNativeFreeze = false;
     bool mEnabled = false, mTiming = false, mDirty = true, mPackedFull = false, mAnyHit = false;
     uint32_t mAlgorithm = 2, mPadding = 3, mRomaAngular = 4, mRomaResolution = 0, mDisplay = 0;
     float mCellSize = .2f, mOmega = 1.2f, mDepthScale = 30.f;

@@ -30,7 +30,8 @@ const char* kAlgorithms[] = {
     "brixelizer-atlas-8",
     "brixelizer-dense-manual",
     "brixelizer-atlas-manual",
-    "amd-brixelizer-native"
+    "amd-brixelizer-native",
+    "aabb-roma-brick-snap16"
 };
 uint64_t volume(uint3 d)
 {
@@ -60,6 +61,8 @@ extern "C" FALCOR_API_EXPORT void registerPlugin(PluginRegistry& registry)
             p.def_property(
                 "synchronousTiming", &RayTraversalExperiment::getSynchronousTiming, &RayTraversalExperiment::setSynchronousTiming
             );
+            p.def_property("nativeDiagnostic", &RayTraversalExperiment::getNativeDiagnostic, &RayTraversalExperiment::setNativeDiagnostic);
+            p.def_property("nativeFreeze", &RayTraversalExperiment::getNativeFreeze, &RayTraversalExperiment::setNativeFreeze);
             p.def_property("algorithm", &RayTraversalExperiment::getAlgorithm, &RayTraversalExperiment::setAlgorithm);
             p.def_property("cellSize", &RayTraversalExperiment::getCellSize, &RayTraversalExperiment::setCellSize);
             p.def("setOmega", &RayTraversalExperiment::setOmega);
@@ -103,6 +106,7 @@ RayTraversalExperiment::RayTraversalExperiment(ref<Device> d, const Properties& 
         else if (key == "nativeMaxBricksPerBake") mNativeConfig.maxBricks = value;
         else if (key == "nativeSolveEpsilon") mNativeConfig.solveEpsilon = value;
 #endif
+        else if (key == "snapValidation") mSnapValidation = value;
         else if (key == "memoryLimitMiB")
             mMemoryLimitMiB = value;
         else
@@ -175,9 +179,7 @@ void RayTraversalExperiment::setAlgorithm(const std::string& s)
         {
             if (mAlgorithm != i)
             {
-#if FALCOR_NATIVE_BRIXELIZER
-                if (mAlgorithm == 15 || i == 15) releaseData();
-#endif
+                if (mAlgorithm >= 15 || i >= 15) releaseData();
                 mAlgorithm = i;
                 mpTrace = nullptr;
             }
@@ -205,8 +207,12 @@ void RayTraversalExperiment::releaseData()
 #if FALCOR_NATIVE_BRIXELIZER
     mpNative.reset();
 #endif
-    if (mpOccupancy || mpField || mpViews)
+    if (mpOccupancy || mpField || mpViews || mpSnapMasks)
         mRetireFrames = 4;
+    mpSnapMasks = nullptr;
+    mpSnapBases = nullptr;
+    mSnapPayload = mSnapMetadata = mSnapScratch = 0;
+    mSnapReferences = mSnapAtlasWidth = 0;
     mpOccupancy = nullptr;
     mpInstances = nullptr;
     mpHierarchy = nullptr;
@@ -321,6 +327,9 @@ void RayTraversalExperiment::bindGrid(const ShaderVar& v, uint2 dim)
     bufferIfPresent(v, "brixBricks", mpBrixBricks);
     bufferIfPresent(v, "brixMiddle", mpBrixMiddle);
     bufferIfPresent(v, "brixTop", mpBrixTop);
+    auto sm = v.findMember("snapMasks");
+    if (sm.isValid()) sm = mpSnapMasks;
+    bufferIfPresent(v, "snapBases", mpSnapBases);
     auto f = v.findMember("field");
     if (f.isValid())
         f = (mAlgorithm == 10 || mAlgorithm == 12 || mAlgorithm == 14) ? mpBrixAtlas : mpField;
@@ -351,6 +360,7 @@ double RayTraversalExperiment::measure(RenderContext* c, const std::function<voi
 void RayTraversalExperiment::buildBase(RenderContext* c)
 {
     releaseData();
+    mBaseBuildCount++;
     // Rebuilds are explicit/heavy. Finish old frame fences before allocating a
     // second dense field; endFrame alone may leave deferred releases pending.
     mpDevice->wait();
@@ -735,6 +745,54 @@ void RayTraversalExperiment::buildBrixelizer(RenderContext* c)
     }
 }
 
+void RayTraversalExperiment::buildBrickRoma(RenderContext* c)
+{
+    releaseData(); mpDevice->wait(); mpDevice->wait();
+    auto bounds = mpScene->getSceneBounds();
+    mLo = bounds.minPoint - float(mPadding) * mCellSize;
+    uint3 bd = uint3(ceil((bounds.maxPoint + float(mPadding) * mCellSize - mLo) / (7.f*mCellSize)));
+    bd = max(bd, uint3(1)); mDims = bd*7u+uint3(1);
+    FALCOR_CHECK(volume(bd)<0xffffffffull, "Snap brick grid exceeds indexing");
+    std::vector<uint4> list; uint64_t nt=0;
+    for(uint32_t i=0;i<mpScene->getGeometryInstanceCount();i++) {
+        auto inst=mpScene->getGeometryInstance(i); if(inst.getType()!=Scene::GeometryType::TriangleMesh) continue;
+        uint32_t n=mpScene->getMesh(MeshID(inst.geometryID)).getTriangleCount();
+        if(n){list.push_back(uint4(i,uint32_t(nt),n,0));nt+=n;}
+    }
+    FALCOR_CHECK(nt>0 && nt<0xffffffffull, "Snap requires 32-bit triangle geometry");
+    mTriangleCount=uint32_t(nt);mInstanceCount=uint32_t(list.size());
+    uint32_t capacity=uint32_t(std::min<uint64_t>(33554432, std::max<uint64_t>(1024,nt*16)));
+    uint3 md=divided(bd,4),td=divided(bd,16);
+    mSnapMetadata=volume(bd)*8+volume(md)*4+volume(td)*32+16*48;
+    mSnapScratch=nt*48+volume(bd)*4+uint64_t(capacity)*8+list.size()*16+12;
+    checkAllocation(mSnapMetadata+mSnapScratch,"Snap bins and geometry");
+    auto geom=mpDevice->createStructuredBuffer(48,mTriangleCount), heads=mpDevice->createStructuredBuffer(4,uint32_t(volume(bd))), refs=mpDevice->createStructuredBuffer(8,capacity), counter=mpDevice->createStructuredBuffer(4,3);
+    mpInstances=mpDevice->createStructuredBuffer(16,mInstanceCount,ResourceBindFlags::ShaderResource,MemoryType::DeviceLocal,list.data());
+    mpBrixBricks=mpDevice->createStructuredBuffer(8,uint32_t(volume(bd)));mpBrixMiddle=mpDevice->createStructuredBuffer(4,uint32_t(volume(md)));mpBrixTop=mpDevice->createStructuredBuffer(32,uint32_t(volume(td)));
+    struct Basis{float4 right,up,forward;}; std::vector<Basis> bases;
+    for(uint32_t i=0;i<16;i++){const float* p=kRoma4[i];Basis b{float4(p[0],p[1],p[2],0),float4(p[3],p[4],p[5],0),float4(p[6],p[7],p[8],0)};
+        for(auto v:{&b.right,&b.up,&b.forward})v->w=std::abs(v->x)+std::abs(v->y)+std::abs(v->z);
+        bases.push_back(b);}
+    mpSnapBases=mpDevice->createStructuredBuffer(48,16,ResourceBindFlags::ShaderResource,MemoryType::DeviceLocal,bases.data());
+    auto setup=[&](ref<ComputePass> pass){auto v=pass->getRootVar();auto cb=v["SnapCB"];cb["dims"]=mDims;cb["cell"]=mCellSize;cb["lo"]=mLo;cb["triangles"]=mTriangleCount;cb["instances"]=mInstanceCount;cb["capacity"]=capacity;cb["atlasWidth"]=mSnapAtlasWidth;cb["active"]=mBrixActive;
+        bufferIfPresent(v,"instanceList",mpInstances);bufferIfPresent(v,"geometry",geom);bufferIfPresent(v,"heads",heads);bufferIfPresent(v,"references",refs);bufferIfPresent(v,"counters",counter);bufferIfPresent(v,"bricks",mpBrixBricks);bufferIfPresent(v,"bases",mpSnapBases);
+        auto a=v.findMember("masks");if(a.isValid())a=mpSnapMasks;};
+    auto bin=program("BuildBrickRoma.cs.slang","bin",true), compact=program("BuildBrickRoma.cs.slang","compact",true);setup(bin);setup(compact);mpScene->bindShaderData(bin->getRootVar()["gScene"]);
+    mVoxelMs=measure(c,[&](){c->clearUAV(heads->getUAV().get(),uint4(0xffffffffu));c->clearUAV(counter->getUAV().get(),uint4(0));uint32_t groups=(mTriangleCount+63)/64;bin->execute(c,uint3(std::min(groups,65535u)*64,(groups+65534)/65535,1));c->uavBarrier(heads.get());linearDispatch(c,compact,volume(bd));});
+    auto counts=counter->getElements<uint32_t>();FALCOR_CHECK(counts[1]==0,"Snap triangle reference pool overflow ({} / {})",counts[0],capacity);mSnapReferences=counts[0];mBrixActive=counts[2];
+    mSnapAtlasWidth=8192;uint64_t tiles=uint64_t(std::max(1u,mBrixActive))*16;uint32_t height=uint32_t((tiles+1023)/1024)*8;
+    FALCOR_CHECK(height<=16384,"Snap atlas exceeds 2D texture limit");mSnapPayload=uint64_t(mSnapAtlasWidth)*height;
+    checkAllocation(mSnapMetadata+mSnapScratch+mSnapPayload,"Snap atlas and peak build");
+    mpSnapMasks=mpDevice->createTexture2D(mSnapAtlasWidth,height,ResourceFormat::R8Uint,1,1,nullptr,ResourceBindFlags::ShaderResource|ResourceBindFlags::UnorderedAccess);
+    auto fill=program("BuildBrickRoma.cs.slang","fill",true);setup(fill);
+    auto middle=program("BuildBrixelizer.cs.slang","build_middle"),top=program("BuildBrixelizer.cs.slang","build_top");
+    for(auto p:{middle,top}){auto v=p->getRootVar();v["BrixBuildCB"]["gDims"]=mDims;v["BrixBuildCB"]["gAtlasTiles"]=uint3(1);bufferIfPresent(v,"bricks",mpBrixBricks);bufferIfPresent(v,"middle",mpBrixMiddle);bufferIfPresent(v,"top",mpBrixTop);}
+    mBrixMs=measure(c,[&](){uint32_t n=uint32_t(volume(bd));fill->execute(c,uint3(std::min(n,65535u)*8,((n+65534)/65535)*8,16));middle->execute(c,md);top->execute(c,td);});
+    mBrixBytes=mSnapPayload+mSnapMetadata;mFieldMs=0;mDirty=false;mBuildCount++;
+    // Drop all build vars, which otherwise retain the large bin/reference scratch.
+    mPrograms.clear();mpInstances=nullptr;mScratchFrames=4;
+}
+
 void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
 {
     if (!mEnabled)
@@ -761,7 +819,7 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
         releaseData();
         mDirty = true;
     }
-    if (mAlgorithm != 15 && mDirty && mpOccupancy)
+    if (mAlgorithm != 15 && mDirty && (mpOccupancy || mpSnapMasks))
     {
         releaseData();
         mStatus = "Retiring outdated scene grid";
@@ -777,8 +835,11 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
         {
 #if FALCOR_NATIVE_BRIXELIZER
             if (!mpNative) { releaseData(); mNativeConfig.brickSize = mCellSize * 7.f; mpNative = std::make_shared<NativeBrixelizer>(mpDevice, mNativeConfig); }
-            mNativeUpdateMs = measure(c, [&]() { mpNative->update(c, mpScene); });
-            mTraceMs = measure(c, [&]() { mpNative->trace(c, mpScene, result); });
+            mNativeUpdateMs = mNativeFreeze ? 0 : measure(c, [&]() { mpNative->update(c, mpScene); });
+            mTraceMs = measure(c, [&]() {
+                if(mNativeDiagnostic < 0) mpNative->trace(c, mpScene, result);
+                else mpNative->traceDiagnostic(c, mpScene, result, uint32_t(mNativeDiagnostic));
+            });
             mTraceCount++; mpLastResult = result; mDirty = false;
 #else
             FALCOR_THROW("Rebuild with --native-sdk to enable native Brixelizer");
@@ -786,7 +847,8 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
         }
         else
         {
-        if (mAlgorithm != 8 && mDirty)
+        if (mAlgorithm == 16 && mDirty) buildBrickRoma(c);
+        if (mAlgorithm != 8 && mAlgorithm != 16 && mDirty)
         {
             buildBase(c);
             // The base dispatch replaces the previous heavy compute root.
@@ -810,7 +872,7 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
             }
             buildROMA(c);
         }
-        if (mAlgorithm >= 10)
+        if (mAlgorithm >= 10 && mAlgorithm <= 14)
         {
             buildSDF(c);
             if (!mpBrixAtlas && mScratchFrames)
@@ -841,6 +903,8 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
                 defs.add("BRIXEL_ATLAS_X", std::to_string(mBrixAtlasDims.x));
                 defs.add("BRIXEL_ATLAS_Y", std::to_string(mBrixAtlasDims.y));
                 defs.add("BRIXEL_ATLAS_Z", std::to_string(mBrixAtlasDims.z));
+                if (mSnapValidation) defs.add("SNAP_VALIDATE", "1");
+                defs.add("SNAP_ATLAS_WIDTH", std::to_string(mSnapAtlasWidth));
                 defs.add("ALGORITHM", std::to_string(mAlgorithm));
                 defs.add("SDF_OMEGA", std::to_string(mOmega));
                 defs.add("PACKED_FULL_LEVELS", mPackedFull ? "true" : "false");
@@ -924,6 +988,14 @@ Properties RayTraversalExperiment::getStatistics() const
     p["traceCount"] = mTraceCount;
     p["romaBytes"] = mRomaBytes;
     p["hasOccupancy"] = bool(mpOccupancy);
+    p["hasDenseSdf"] = bool(mpField);
+    p["baseBuildCount"] = mBaseBuildCount;
+    p["snapPayloadAllocatedBytes"] = mSnapPayload;
+    p["snapMetadataBytes"] = mSnapMetadata;
+    p["snapBuildScratchBytes"] = mSnapScratch;
+    p["snapReferences"] = mSnapReferences;
+    p["snapAtlasWidth"] = mSnapAtlasWidth;
+    p["snapAtlasFormat"] = std::string("R8Uint");
     p["gpuBudgetMiB"] = double(mGpuBudgetBytes) / (1024 * 1024);
     p["gpuUsageBeforeAllocationMiB"] = double(mGpuUsageBytes) / (1024 * 1024);
     return p;

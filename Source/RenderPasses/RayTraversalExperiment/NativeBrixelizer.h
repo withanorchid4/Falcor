@@ -17,6 +17,8 @@ public:
     ~NativeBrixelizer();
     void update(Falcor::RenderContext*, const Falcor::ref<Falcor::Scene>&);
     void trace(Falcor::RenderContext*, const Falcor::ref<Falcor::Scene>&, const Falcor::ref<Falcor::Texture>&);
+    // Opt-in diagnostics; official trace() remains unchanged.
+    void traceDiagnostic(Falcor::RenderContext*, const Falcor::ref<Falcor::Scene>&, const Falcor::ref<Falcor::Texture>&, uint32_t variant);
     Falcor::Properties statistics() const;
 private:
     struct Impl;

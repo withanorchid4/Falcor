@@ -3,11 +3,13 @@ target_sources(RayTraversalExperiment PRIVATE
     RayTraversalExperiment.cpp RayTraversalExperiment.h RomaDirections.h
     Common.slang Build.cs.slang BuildROMA.cs.slang Trace.cs.slang Visualize.cs.slang
     Brixelizer.slang BuildBrixelizer.cs.slang LICENSE-AMD.txt
+    BrickRoma.slang BuildBrickRoma.cs.slang
     SDF.slang DDA.slang HDDA.slang PackedHDDA.slang FastHDDA.slang ROMA.slang
 )
 set(FALCOR_NATIVE_BRIXELIZER_SDK "" CACHE PATH "FidelityFX SDK v1.1.4 root (optional native DX12 Brixelizer)")
 if(FALCOR_NATIVE_BRIXELIZER_SDK AND WIN32)
-    target_sources(RayTraversalExperiment PRIVATE NativeBrixelizer.cpp NativeBrixelizer.h NativeBrixelizer.cs.slang)
+    target_sources(RayTraversalExperiment PRIVATE NativeBrixelizer.cpp NativeBrixelizer.h NativeBrixelizer.cs.slang
+        NativeBrixelizerDiagnostic.cs.slang NativeBrixelizerDiagnosticTrace.h)
     target_include_directories(RayTraversalExperiment PRIVATE "${FALCOR_NATIVE_BRIXELIZER_SDK}/sdk/include")
     target_compile_definitions(RayTraversalExperiment PRIVATE FALCOR_NATIVE_BRIXELIZER=1
         FALCOR_NATIVE_SDK_TRACE_HEADER="${FALCOR_NATIVE_BRIXELIZER_SDK}/sdk/include/FidelityFX/gpu/brixelizer/ffx_brixelizer_trace_ops.h")

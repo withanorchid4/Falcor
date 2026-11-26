@@ -39,6 +39,7 @@
 | `brixelizer-atlas-8` | 块内最多8步的有损诊断，不作正式结果 |
 | `brixelizer-dense-manual` / `brixelizer-atlas-manual` | 相同全局权重的手工三线性控制组，不参与正式计时 |
 | `dda-absolute` | 不累加边界时间的DDA正确性控制组 |
+| `aabb-roma-brick-snap16` | 独立直接几何建场、单体积16/4/1 AABB、brick-local 16向7³占用，R8Uint 8×8 tile；混合Snap近似 |
 
 属性包括`enabled`、`algorithm`、`cellSize`、`paddingCells`、`omega`、`packedFullLevels`、`romaAngular`（4/8，即16/64方向）、`romaResolution`（0保持格子大小）、`anyHit`（ROMA）、`synchronousTiming`和`memoryLimitMiB`。
 
@@ -84,6 +85,22 @@ $env:NATIVE_ISOLATION='1'
 native 参数：`cellSize=.2` 对应最细 brick 世界尺寸1.4（8样本覆盖7间隔）；`nativeCascades=8` 创建8组static/dynamic/merged，共24个raw级联；查询仅merged的raw16..23。`nativeStartCascade=0/nativeEndCascade=7`为逻辑查询级联，两者不等于创建级联数。brick逐级×2，64³brick范围。`nativeSolveEpsilon=.5`（官方EPS=epsilon/8），`nativeMaxReferences=33554432`、`nativeTriangleSwapBytes=314572800`、`nativeMaxBricksPerBake=16384`。查询 t=0..10000；输出第二通道是官方层级iter_count，不是旧SDF采样数。`nativeUpdateMs`与`traceMs`分开；native `steadyPassMs`还包含update，旧算法不变。
 
 首版支持DX12、索引静态三角网格+刚体动画；有动画的场景保守地将全部刚体每帧提交到官方dynamic级联，静态场景保持static。未支持蒙皮/顶点形变、非索引几何、Vulkan、GI/材质透明度。几何buffer替换会fail closed，需rebuild；刚体变换不重建context。native外部分配统计不含SDK内部资源/descriptor和驱动开销，`memoryLimitMiB`当前不约束官方SDK内部分配。没有宣称和Cauldron sample逐位一致。详细实测见[原生接入报告](../../实验报告/1126.Falcor_AMD原生Brixelizer接入.md)。
+
+## 独立 brick-local ROMA Snap16
+
+新增模式不调用 `buildBase`、全局占用体素化、SDF/JFA或原生SDK。GPU读取场景三角，SAT保守分配brick引用，六面裁剪到各brick后构建16向局部occupancy；引用池最大33554432（初始为min(max(1024,16×三角数),上限)），溢出关闭实验而非返回部分场。单体积世界brick尺寸7×cellSize，不是官方cascade，也不是只替换官方砖内查询的严格A/B。
+
+视图沿用PCG表和4×4半球choose_view/反向语义。每向覆盖旋转brick完整投影包围盒，轴间距为cellSize×basis的L1范数，**不是统一世界采样间距**。16×7×7个7bit有效列=784B/brick；每列一个R8Uint texel，每向8×8 tile共1024B/brick，atlas行宽8192，行数向8上取整。实际D3D12分配对齐、descriptor和驱动开销不在逻辑字节中。
+
+原射线遍历AABB树，每ray只选一次方向；进入brick时固定投影xy，局部沿±forward，从firstbit求近似深度。局部行程同时裁切原射线当前合法段以及实际snap射线出brick时间，返回t=原入口t+snap行程，再乘cellSize。它不是原射线精确交点。每个可查询brick最多一次mask Load，额外有basis查表和AABB读取；无反汇编不宣称硬件仅一条指令。result.y是候选mask查询数（裁切为空时可能未真正Load，故为读取次数上界）。`snapValidation=True`额外逐7cell验证firstbit与合法深度，flags bit2/3表示验证异常，仅QA使用。
+
+```powershell
+python -I scripts/falcor-traversal/run_brick_roma.py --scenes sponza emerald-square --cells .2 .4
+./.venv-sdf/Scripts/python.exe -I scripts/falcor-traversal/analyze_brick_roma.py
+./build/falcor-traversal/brick-roma-snap16-1126/runtime/Mogwai.exe --headless --enable-debug-layer --script C:/workspace/1124RayTracing/scripts/falcor-traversal/brick_roma_qa.py
+```
+
+runner使用独立进程隔离驻留资源、seed20261126随机**模式顺序**，并非逐帧随机交替；普通20/native120预热后100样本。输出仅在`build/falcor-traversal/brick-roma-snap16-1126`，未覆盖旧结果。详见本轮中文实验报告。
 
 ## 验证与测量
 

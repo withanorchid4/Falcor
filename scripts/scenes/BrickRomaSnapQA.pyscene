@@ -1,0 +1,6 @@
+from falcor import *
+b=sceneBuilder
+material=StandardMaterial('BrickSnapQA')
+mesh=b.addTriangleMesh(TriangleMesh.createCube(float3(2.8,2.8,2.8)),material)
+node=b.addNode('StationaryCube');b.addMeshInstance(mesh,node)
+camera=Camera('Camera');camera.position=float3(0,0,8);camera.target=float3(0,0,0);b.addCamera(camera)

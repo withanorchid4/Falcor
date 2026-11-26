@@ -29,7 +29,8 @@ const char* kAlgorithms[] = {
     "brixelizer-dense",
     "brixelizer-atlas-8",
     "brixelizer-dense-manual",
-    "brixelizer-atlas-manual"
+    "brixelizer-atlas-manual",
+    "amd-brixelizer-native"
 };
 uint64_t volume(uint3 d)
 {
@@ -93,6 +94,15 @@ RayTraversalExperiment::RayTraversalExperiment(ref<Device> d, const Properties& 
             mAnyHit = value;
         else if (key == "synchronousTiming")
             mTiming = value;
+#if FALCOR_NATIVE_BRIXELIZER
+        else if (key == "nativeCascades") mNativeConfig.cascades = value;
+        else if (key == "nativeStartCascade") mNativeConfig.startCascade = value;
+        else if (key == "nativeEndCascade") mNativeConfig.endCascade = value;
+        else if (key == "nativeMaxReferences") mNativeConfig.maxReferences = value;
+        else if (key == "nativeTriangleSwapBytes") mNativeConfig.triangleSwapBytes = value;
+        else if (key == "nativeMaxBricksPerBake") mNativeConfig.maxBricks = value;
+        else if (key == "nativeSolveEpsilon") mNativeConfig.solveEpsilon = value;
+#endif
         else if (key == "memoryLimitMiB")
             mMemoryLimitMiB = value;
         else
@@ -115,6 +125,15 @@ Properties RayTraversalExperiment::getProperties() const
     p["packedFullLevels"] = mPackedFull;
     p["anyHit"] = mAnyHit;
     p["synchronousTiming"] = mTiming;
+#if FALCOR_NATIVE_BRIXELIZER
+    p["nativeCascades"] = mNativeConfig.cascades;
+    p["nativeStartCascade"] = mNativeConfig.startCascade;
+    p["nativeEndCascade"] = mNativeConfig.endCascade;
+    p["nativeSolveEpsilon"] = mNativeConfig.solveEpsilon;
+    p["nativeMaxReferences"] = mNativeConfig.maxReferences;
+    p["nativeTriangleSwapBytes"] = mNativeConfig.triangleSwapBytes;
+    p["nativeMaxBricksPerBake"] = mNativeConfig.maxBricks;
+#endif
     p["memoryLimitMiB"] = mMemoryLimitMiB;
     return p;
 }
@@ -156,6 +175,9 @@ void RayTraversalExperiment::setAlgorithm(const std::string& s)
         {
             if (mAlgorithm != i)
             {
+#if FALCOR_NATIVE_BRIXELIZER
+                if (mAlgorithm == 15 || i == 15) releaseData();
+#endif
                 mAlgorithm = i;
                 mpTrace = nullptr;
             }
@@ -180,6 +202,9 @@ void RayTraversalExperiment::setOmega(float v)
 }
 void RayTraversalExperiment::releaseData()
 {
+#if FALCOR_NATIVE_BRIXELIZER
+    mpNative.reset();
+#endif
     if (mpOccupancy || mpField || mpViews)
         mRetireFrames = 4;
     mpOccupancy = nullptr;
@@ -736,7 +761,7 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
         releaseData();
         mDirty = true;
     }
-    if (mDirty && mpOccupancy)
+    if (mAlgorithm != 15 && mDirty && mpOccupancy)
     {
         releaseData();
         mStatus = "Retiring outdated scene grid";
@@ -748,6 +773,19 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
         if (!result)
             return;
         uint2 dim(result->getWidth(), result->getHeight());
+        if (mAlgorithm == 15)
+        {
+#if FALCOR_NATIVE_BRIXELIZER
+            if (!mpNative) { releaseData(); mNativeConfig.brickSize = mCellSize * 7.f; mpNative = std::make_shared<NativeBrixelizer>(mpDevice, mNativeConfig); }
+            mNativeUpdateMs = measure(c, [&]() { mpNative->update(c, mpScene); });
+            mTraceMs = measure(c, [&]() { mpNative->trace(c, mpScene, result); });
+            mTraceCount++; mpLastResult = result; mDirty = false;
+#else
+            FALCOR_THROW("Rebuild with --native-sdk to enable native Brixelizer");
+#endif
+        }
+        else
+        {
         if (mAlgorithm != 8 && mDirty)
         {
             buildBase(c);
@@ -820,6 +858,7 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
         mTraceMs = measure(c, [&]() { mpTrace->execute(c, uint3(dim, 1)); });
         mTraceCount++;
         mpLastResult = result;
+        }
         mVisualizeMs = 0;
         if (color)
         {
@@ -834,6 +873,9 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
             mVisualizeMs = measure(c, [&]() { mpVisualize->execute(c, uint3(dim, 1)); });
         }
         mTotalMs = mTraceMs + mVisualizeMs;
+#if FALCOR_NATIVE_BRIXELIZER
+        if (mAlgorithm == 15) mTotalMs += mNativeUpdateMs;
+#endif
         mStatus = "Ready";
     }
     catch (const std::exception& e)
@@ -857,6 +899,10 @@ Properties RayTraversalExperiment::getStatistics() const
                            : ((mAlgorithm == 4 || mAlgorithm == 5) ? mPackedMs : ((mAlgorithm == 6 || mAlgorithm == 7) ? mRomaMs : 0.));
     if (mAlgorithm >= 10)
         structure = mBrixMs;
+#if FALCOR_NATIVE_BRIXELIZER
+    p["nativeUpdateMs"] = mNativeUpdateMs;
+    if (mpNative) p["native"] = mpNative->statistics();
+#endif
     p["brixelizerBuildMs"] = mBrixMs;
     p["brixelizerBytes"] = mBrixBytes;
     p["brixelizerActiveBricks"] = mBrixActive;
@@ -871,6 +917,9 @@ Properties RayTraversalExperiment::getStatistics() const
     p["steadyPassMs"] = mTotalMs;
     p["prepareGpuMs"] =
         mAlgorithm == 8 ? 0. : (mVoxelMs + (mAlgorithm <= 1 ? mFieldMs : (mAlgorithm >= 10 ? mFieldMs + structure : structure)));
+#if FALCOR_NATIVE_BRIXELIZER
+    if (mAlgorithm == 15) p["prepareGpuMs"] = mNativeUpdateMs;
+#endif
     p["buildCount"] = mBuildCount;
     p["traceCount"] = mTraceCount;
     p["romaBytes"] = mRomaBytes;

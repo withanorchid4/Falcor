@@ -60,6 +60,31 @@ Brixelizer复用独立实验的单层追踪适配：每8³样本砖块覆盖7³�
 
 软件方法命中体素盒或近似距离场，HWRT命中原三角形，精度不同。当前全部按不透明几何处理，没有材质透明裁剪，也没有接入GI着色、法线或材质恢复。ROMA snap会改变方向，不能将其速度视为同一条原始光线的等精度加速。
 
+## 官方原生建场独立路径（新增）
+
+`amd-brixelizer-native` 与旧 `brixelizer` 完全不同：独立 `NativeBrixelizer` 组件直接调用 SDK DX12 backend、`ffxBrixelizerContextCreate/BakeUpdate/Update`，查询直接 include 官方 `ffx_brixelizer_trace_ops.h` / `FfxBrixelizerTraverseRaw`。不使用旧 buildBase/JFA/custom atlas。SDK 核心无需 patch，许可保留于 SDK 和本目录引用的 `LICENSE-AMD.txt`。默认仍关闭，旧算法保留。
+
+```powershell
+# 可选：全新 SDK 目录 bootstrap（不修改独立 sample）
+./scripts/falcor-traversal/bootstrap_native.ps1 -SdkRoot C:/workspace/1124RayTracing/build/amd-native/FidelityFX-SDK -CMake 'C:/Program Files/Microsoft Visual Studio/2022/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe'
+python -I scripts/falcor-traversal/build_plugin.py --reference-root C:/workspace/1116GitFalcor/Falcor --output C:/workspace/1124RayTracing/build/falcor-traversal/native-integration-dev --native-sdk C:/workspace/1124RayTracing/build/amd-native/FidelityFX-SDK
+# 小分辨率 + DX12 debug layer
+./build/falcor-traversal/native-integration-dev/runtime/Mogwai.exe --headless --enable-debug-layer --script C:/workspace/1124RayTracing/scripts/falcor-traversal/native_integration.py
+# 120 帧 native 预热、100 帧正式；旧算法各20/100独立查询
+$env:NATIVE_RESOLUTION='1920,1080'; $env:NATIVE_COMPARE='1'
+./build/falcor-traversal/native-integration-dev/runtime/Mogwai.exe --headless --script C:/workspace/1124RayTracing/scripts/falcor-traversal/native_integration.py
+# 动态刚体 / 旧位置清理 / 重建 / HWRT切换 / 禁用重启
+./build/falcor-traversal/native-integration-dev/runtime/Mogwai.exe --headless --enable-debug-layer --script C:/workspace/1124RayTracing/scripts/falcor-traversal/native_rigid.py
+$env:NATIVE_ISOLATION='1'
+./build/falcor-traversal/native-integration-dev/runtime/Mogwai.exe --headless --enable-debug-layer --script C:/workspace/1124RayTracing/scripts/falcor-traversal/isolation.py
+```
+
+完整 CMake 构建可设 `-DFALCOR_NATIVE_BRIXELIZER_SDK=<SDK绝对路径>`，本次实际验证的是隔离 MSBuild helper 路径。运行时仍需 SDK 官方头文件（Slang直接include）和当前插件源码。
+
+native 参数：`cellSize=.2` 对应最细 brick 世界尺寸1.4（8样本覆盖7间隔）；`nativeCascades=8` 创建8组static/dynamic/merged，共24个raw级联；查询仅merged的raw16..23。`nativeStartCascade=0/nativeEndCascade=7`为逻辑查询级联，两者不等于创建级联数。brick逐级×2，64³brick范围。`nativeSolveEpsilon=.5`（官方EPS=epsilon/8），`nativeMaxReferences=33554432`、`nativeTriangleSwapBytes=314572800`、`nativeMaxBricksPerBake=16384`。查询 t=0..10000；输出第二通道是官方层级iter_count，不是旧SDF采样数。`nativeUpdateMs`与`traceMs`分开；native `steadyPassMs`还包含update，旧算法不变。
+
+首版支持DX12、索引静态三角网格+刚体动画；有动画的场景保守地将全部刚体每帧提交到官方dynamic级联，静态场景保持static。未支持蒙皮/顶点形变、非索引几何、Vulkan、GI/材质透明度。几何buffer替换会fail closed，需rebuild；刚体变换不重建context。native外部分配统计不含SDK内部资源/descriptor和驱动开销，`memoryLimitMiB`当前不约束官方SDK内部分配。没有宣称和Cauldron sample逐位一致。详细实测见[原生接入报告](../../实验报告/1126.Falcor_AMD原生Brixelizer接入.md)。
+
 ## 验证与测量
 
 ```powershell

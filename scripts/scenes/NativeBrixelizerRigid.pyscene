@@ -1,0 +1,16 @@
+from falcor import *
+b = sceneBuilder
+material = StandardMaterial('Rigid')
+mesh = b.addTriangleMesh(TriangleMesh.createCube(float3(4,4,4)),material)
+node = b.addNode('MovingRigid')
+b.addMeshInstance(mesh,node)
+a = Animation('RigidTranslation',node,4.0)
+a.addKeyframe(0.0,Transform(translation=float3(-4,0,0)))
+a.addKeyframe(1.0,Transform(translation=float3(4,0,0)))
+a.addKeyframe(3.0,Transform(translation=float3(4,0,0)))
+a.addKeyframe(4.0,Transform(translation=float3(-4,0,0)))
+b.addAnimation(a)
+camera = Camera('Camera')
+camera.position=float3(0,0,18)
+camera.target=float3(0,0,0)
+b.addCamera(camera)

@@ -3,6 +3,7 @@
 #include "RenderGraph/RenderPass.h"
 #include <functional>
 #include <map>
+#include "NativeBrixelizer.h"
 using namespace Falcor;
 
 /** Isolated, opt-in camera-ray experiment. Never writes scene or upstream color. */
@@ -44,6 +45,11 @@ private:
     void linearDispatch(RenderContext*, const ref<ComputePass>&, uint64_t count);
     void releaseData();
     void checkAllocation(uint64_t bytes, const char* stage);
+#if FALCOR_NATIVE_BRIXELIZER
+    std::shared_ptr<NativeBrixelizer> mpNative;
+    NativeBrixelizer::Config mNativeConfig;
+    double mNativeUpdateMs = 0;
+#endif
     bool mEnabled = false, mTiming = false, mDirty = true, mPackedFull = false, mAnyHit = false;
     uint32_t mAlgorithm = 2, mPadding = 3, mRomaAngular = 4, mRomaResolution = 0, mDisplay = 0;
     float mCellSize = .2f, mOmega = 1.2f, mDepthScale = 30.f;

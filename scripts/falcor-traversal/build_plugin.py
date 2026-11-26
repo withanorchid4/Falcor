@@ -17,7 +17,11 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--reference-root',type=Path,required=True)
     parser.add_argument('--output',type=Path,default=ROOT/'build/falcor-traversal')
+    parser.add_argument('--native-sdk',type=Path,help='FidelityFX SDK v1.1.4 checkout with compiled sdk/bin/ffx_sdk libraries')
     args=parser.parse_args();reference=args.reference_root.resolve();out=args.output.resolve()
+    sdk=args.native_sdk.resolve() if args.native_sdk else None
+    if sdk and not (sdk/'sdk/bin/ffx_sdk/ffx_backend_dx12_x64.lib').is_file():
+        raise ValueError('Build the native SDK first with scripts/amd-brixelizer-native/build_native.ps1')
     if reference==out or reference in out.parents:raise ValueError('Output must be outside the reference checkout')
     # Public structures used across the plugin/DLL ABI must agree.
     for name in ('Falcor.h','Scene/Scene.h','Scene/SceneTypes.slang','RenderGraph/RenderPass.h',
@@ -58,6 +62,16 @@ def main():
             elem.text=';'.join(str((source.parent/val).resolve()) if val.startswith('..') else val for val in elem.text.split(';'))
     group=ET.SubElement(root,'{'+namespace+'}ItemGroup')
     ET.SubElement(group,'{'+namespace+'}ClCompile',Include=str(ROOT/'Source/RenderPasses/RayTraversalExperiment/RayTraversalExperiment.cpp'))
+    if sdk:
+        ET.SubElement(group,'{'+namespace+'}ClCompile',Include=str(ROOT/'Source/RenderPasses/RayTraversalExperiment/NativeBrixelizer.cpp'))
+        for elem in root.iter():
+            tag=elem.tag.split('}')[-1]
+            if tag=='AdditionalIncludeDirectories': elem.text=str(sdk/'sdk/include')+';'+elem.text
+            elif tag=='PreprocessorDefinitions':
+                header=(sdk/'sdk/include/FidelityFX/gpu/brixelizer/ffx_brixelizer_trace_ops.h').as_posix()
+                elem.text='FALCOR_NATIVE_BRIXELIZER=1;FALCOR_NATIVE_SDK_TRACE_HEADER="'+header+'";'+elem.text
+            elif tag=='AdditionalDependencies':
+                elem.text=';'.join(str(sdk/'sdk/bin/ffx_sdk'/n) for n in ('ffx_brixelizer_x64.lib','ffx_backend_dx12_x64.lib'))+';d3d12.lib;dxgi.lib;dxguid.lib;'+elem.text
     project=out/'RayTraversalExperiment.vcxproj';tree.write(project,encoding='utf-8',xml_declaration=True)
     vswhere=Path(os.environ.get('ProgramFiles(x86)','C:/Program Files (x86)'))/'Microsoft Visual Studio/Installer/vswhere.exe'
     msbuild=subprocess.check_output([str(vswhere),'-latest','-requires','Microsoft.Component.MSBuild','-find',r'MSBuild\**\Bin\MSBuild.exe'],text=True).strip().splitlines()[0]

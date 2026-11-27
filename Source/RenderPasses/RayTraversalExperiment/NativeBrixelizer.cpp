@@ -3,7 +3,9 @@
 #include "Scene/Animation/AnimationController.h"
 #include <FidelityFX/host/ffx_brixelizer.h>
 #include <FidelityFX/host/backends/dx12/ffx_dx12.h>
+#include <algorithm>
 #include <cmath>
+#include <unordered_set>
 using namespace Falcor;
 namespace {
 void check(FfxErrorCode e) { FALCOR_CHECK(e == FFX_OK, "Native Brixelizer SDK error {}", uint32_t(e)); }
@@ -31,6 +33,8 @@ struct NativeBrixelizer::Impl
     ref<Buffer> registeredVB, registeredIB;
     std::vector<uint32_t> ids;
     std::vector<float4x4> transforms;
+    uint32_t dynamicInstanceCount = 0;
+    std::vector<uint8_t> dynamic; // Per geometry instance: its scene-graph node or an ancestor is driven by an animation.
     uint32_t vbIndex = 0, ibIndex = 0, frame = 0;
     uint64_t bytes = 0, scratchBytes = 0;
     FfxBrixelizerStats stats = {};
@@ -80,15 +84,26 @@ void NativeBrixelizer::update(RenderContext* c, const ref<Scene>& scene)
         check(ffxBrixelizerRegisterBuffers(m->context.get(),bd,2));
         m->ids.resize(scene->getGeometryInstanceCount(), FFX_BRIXELIZER_INVALID_ID);
         m->transforms.resize(m->ids.size());
+        // Only animations whose target node is an ancestor of (or equal to) an instance's node move geometry.
+        // Camera/light animations target their own nodes and must not force the whole scene to be dynamic.
+        std::unordered_set<uint32_t> animatedNodes;
+        for (const auto& a : scene->getAnimations()) animatedNodes.insert(a->getNodeID().get());
+        m->dynamic.assign(m->ids.size(), 0);
+        for (uint32_t i=0;i<m->ids.size();i++) {
+            for (NodeID n{ scene->getGeometryInstance(i).globalMatrixID }; n.isValid(); n = scene->getParentNodeID(n))
+                if (animatedNodes.count(n.get())) { m->dynamic[i] = 1; break; }
+        }
+        m->dynamicInstanceCount = (uint32_t)std::count(m->dynamic.begin(), m->dynamic.end(), uint8_t(1));
+        logInfo("NativeBrixelizer: {} animations, {} of {} geometry instances dynamic", scene->getAnimations().size(), m->dynamicInstanceCount, m->ids.size());
     }
     FALCOR_CHECK(m->registeredVB == vb && m->registeredIB == ib && m->ids.size() == scene->getGeometryInstanceCount(), "Scene geometry resources changed; rebuild native context before updating");
-    const bool dynamicRigid = !scene->getAnimations().empty();
     auto& matrices = scene->getAnimationController()->getGlobalMatrices();
     for(uint32_t i=0;i<m->ids.size();i++) {
         auto inst = scene->getGeometryInstance(i); if(inst.getType()!=GeometryType::TriangleMesh) continue;
         auto mesh = scene->getMesh(MeshID(inst.geometryID));
         FALCOR_CHECK(mesh.useVertexIndices() && !mesh.isDynamic(), "Native integration supports static indexed meshes with rigid transforms only");
         auto transform = matrices[inst.globalMatrixID];
+        const bool dynamicRigid = m->dynamic[i] != 0;
         if(!dynamicRigid && m->ids[i]!=FFX_BRIXELIZER_INVALID_ID && std::memcmp(&transform,&m->transforms[i],sizeof(transform))==0) continue;
         if(!dynamicRigid && m->ids[i]!=FFX_BRIXELIZER_INVALID_ID) check(ffxBrixelizerDeleteInstances(m->context.get(),&m->ids[i],1));
         FfxBrixelizerInstanceDescription d = {}; d.maxCascade = m->config.cascades-1;

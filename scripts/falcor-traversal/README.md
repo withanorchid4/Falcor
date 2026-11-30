@@ -22,6 +22,10 @@
 
 关闭时`execute()`直接返回，没有构建、追踪、可视化或GPU计时调用，并释放内部缓存。默认脚本不连接原图；若手动把实验加入已有图，只有标记/消费实验输出时才会执行。图自身可能分配输出纹理；关闭/构建期间的实验输出不代表有效结果，查看UI状态是否`Ready`。启用后会增加GPU耗时与显存占用，无法保证帧率不变。
 
+## GVDB源码移植对照（2026-12-01）
+
+新增独立`gvdb-source`，按上游HDDAState/rayCast/raySurfaceVoxelBrick与8³拓扑移植，不替换旧`hdda`。保留原epsilon、tie规则和256次迭代上限；只做接口适配与两处内存安全保护。flags数值2表示原迭代上限、4表示总watchdog；visits计主/叶/上升循环，不能与其他算法按同成本解释。构建采用本地矩形候选节点池，不是上游稀疏分配器。实际细网格性能明显恢复，但合成边界有未通过项，不能当作生产就绪替换。见[移植报告](../../实验报告/1201.GVDB源码忠实移植.md)。
+
 ## 算法和开关
 
 | algorithm | 数据 |
@@ -30,8 +34,10 @@
 | `sdf-enhanced` | 同一距离场，`omega`控制超松弛和回退 |
 | `dda` | 占用bitset，保留原增量DDA |
 | `hdda` | 二倍OR层级，最高64格 |
-| `hdda-packed` | 4³块掩码、上层位图，保留精简/完整层级开关 |
-| `fast-hdda` | 同一块打包数据，统一分层步进；整数节点跨越代替浮点退出时间判断 |
+| `hdda-packed` | 默认Godot debug固定提交10位定点8/4/1步进，RG32Uint叶块＋R8Uint区域纹理；`packedFullLevels=true`显式切回旧浮点完整层级，并非Godot模式 |
+| `hdda-packed-legacy` | 保留原浮点64/8/4/1基线；`packedFullLevels=true`为原完整二进制层级 |
+| `fast-hdda` | 保留旧版：同一块打包数据，1/4/8/64统一分层步进；整数节点跨越代替浮点退出时间判断 |
+| `fast-hdda-vvgi` | 参考用户提供的VVGI源码适配：1/4/16/64、占用地址缓存、下降不重建位置；复用packed布局，保留无epsilon的整数边界规则，不是源tMax/epsilon流程的逐字复刻 |
 | `roma-snap` / `roma-nosnap` | 全场景多方向位图，开启/关闭方向吸附 |
 | `hwrt` | Falcor场景AS上的硬件inline RayQuery，三角形强制不透明 |
 | `brixelizer` | 16/4/1砖块AABB树跳空，稀疏R8 atlas内SDF marching |
@@ -101,6 +107,19 @@ python -I scripts/falcor-traversal/run_brick_roma.py --scenes sponza emerald-squ
 ```
 
 runner使用独立进程隔离驻留资源、seed20261126随机**模式顺序**，并非逐帧随机交替；普通20/native120预热后100样本。输出仅在`build/falcor-traversal/brick-roma-snap16-1126`，未覆盖旧结果。详见本轮中文实验报告。
+
+## VVGI参考FastHDDA对照（1127）
+
+保留旧`fast-hdda`；新增`fast-hdda-vvgi`，不覆盖旧实现和归档。参考源为用户提供的`VVGITrace.fxh::VVGI_TraceHDDANewMethod`，来源身份未独立验证；这是精确边界适配，不是原VVGI完整布局/clipmap/tMax/epsilon实现。仅旧模式与新版稳态查询同轮比较，不能据此代表原VVGI性能。
+
+```powershell
+./.venv-sdf/Scripts/python.exe -I scripts/falcor-traversal/build_plugin.py --reference-root C:/workspace/1116GitFalcor/Falcor --output C:/workspace/1124RayTracing/build/falcor-traversal/fast-hdda-vvgi-1127
+./build/falcor-traversal/fast-hdda-vvgi-1127/runtime/Mogwai.exe --headless --enable-debug-layer --script C:/workspace/1124RayTracing/scripts/falcor-traversal/fast_hdda_vvgi_qa.py
+./.venv-sdf/Scripts/python.exe -I scripts/falcor-traversal/run_hdda_compare.py
+./.venv-sdf/Scripts/python.exe -I scripts/falcor-traversal/analyze_hdda_compare.py --input build/falcor-traversal/fast-hdda-vvgi-1127/comparison --output 实验报告/数据/FastHDDA_VVGI参考对比.json
+```
+
+每场景/格子单独进程，1080p，20轮预热/100轮采样，逐轮随机算法顺序。包含DDA、绝对时间DDA、普通HDDA、打包HDDA、新旧FastHDDA；仅生成占用和层级，不构建JFA/ROMA。GPU追踪时间包含射线生成，不含建结构和可视化。`dda-absolute`是数值控制组，不是独立几何oracle；命中不一致和双方均命中时的深度差分别记录，不用miss退出时间计算命中误差。runner拒绝覆盖已完成档位，重测时指定新的`--output`。
 
 ## 验证与测量
 

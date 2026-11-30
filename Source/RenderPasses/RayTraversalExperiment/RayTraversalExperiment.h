@@ -34,6 +34,9 @@ public:
     void setNativeFreeze(bool v) { mNativeFreeze=v; }
     Properties getStatistics() const;
     void saveResults(const std::string& filename);
+    void runGVDBQA(const std::string& directory);
+    void runGVDBSourceQA(const std::string& directory);
+    void runGodotQA(const std::string& directory);
 
 private:
     ref<ComputePass> program(const std::string& file, const std::string& entry, bool scene = false);
@@ -43,6 +46,14 @@ private:
     void buildSDF(RenderContext*);
     void buildBinary(RenderContext*);
     void buildPacked(RenderContext*);
+    void buildGodotPacked(RenderContext*);
+    void buildGVDBSource(RenderContext*);
+    void bindGVDBSource(const ShaderVar&);
+    ref<Buffer> mpGVDBNodes, mpGVDBMasks, mpGVDBChildren, mpGVDBActive;
+    uint4 mGVDBLevelInfo[5] = {};
+    uint32_t mGVDBTopLevel = 0;
+    uint64_t mGVDBBytes = 0;
+    double mGVDBBuildMs = 0;
     void buildROMA(RenderContext*);
     void buildBrixelizer(RenderContext*);
     void buildBrickRoma(RenderContext*);
@@ -77,13 +88,13 @@ private:
     uint64_t mBrixBytes = 0;
     double mBrixMs = 0, mBrixCounterReadbackMs = 0;
     double mVoxelMs = 0, mFieldMs = 0, mStructureMs = 0, mTraceMs = 0, mVisualizeMs = 0, mTotalMs = 0;
-    double mBinaryMs = 0, mPackedMs = 0, mRomaMs = 0;
+    double mBinaryMs = 0, mPackedMs = 0, mGodotMs = 0, mRomaMs = 0;
     uint64_t mBuildCount = 0, mTraceCount = 0;
     uint32_t mRetireFrames = 0, mScratchFrames = 0;
     uint64_t mGpuBudgetBytes = 0, mGpuUsageBytes = 0;
     ref<Scene> mpScene;
     ref<Buffer> mpOccupancy, mpInstances, mpHierarchy, mpPacked, mpRoma[3], mpViews;
-    ref<Texture> mpField, mpLastResult, mpBrixAtlas;
+    ref<Texture> mpField, mpLastResult, mpBrixAtlas, mpGodotBlocks, mpGodotRegions;
     ref<Buffer> mpBrixBricks, mpBrixMiddle, mpBrixTop;
     ref<Sampler> mpSampler;
     ref<ComputePass> mpTrace, mpVisualize;

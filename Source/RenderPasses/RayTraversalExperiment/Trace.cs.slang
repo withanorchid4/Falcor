@@ -12,14 +12,20 @@ RWTexture2D<float4> gResult;
 #include "DDA.slang"
 #elif ALGORITHM == 3
 #include "HDDA.slang"
-#elif ALGORITHM == 4
+#elif ALGORITHM == 4 && !PACKED_FULL_LEVELS
 #include "PackedHDDA.slang"
+#elif ALGORITHM == 4 || ALGORITHM == 18
+#include "PackedHDDA_Legacy.slang"
 #elif ALGORITHM == 5
 #include "FastHDDA.slang"
 #elif ALGORITHM <= 7
 #include "ROMA.slang"
+#elif ALGORITHM == 17
+#include "FastHDDA_VVGI.slang"
 #elif ALGORITHM == 16
 #include "BrickRoma.slang"
+#elif ALGORITHM == 19
+#include "GVDBSource.slang"
 #elif ALGORITHM >= 10
 #include "Brixelizer.slang"
 #endif
@@ -37,6 +43,8 @@ void main(uint3 id:SV_DispatchThreadID)
     while(query.Proceed()){}
     bool hit=query.CommittedStatus()==COMMITTED_TRIANGLE_HIT;
     gResult[id.xy]=float4(hit?query.CommittedRayT():0,0,hit?1:0,0);
+#elif ALGORITHM == 19
+    gResult[id.xy]=gvdbSourceTraverse(ray.origin,ray.dir);
 #else
     gResult[id.xy]=traverse(ray.origin,ray.dir);
 #endif

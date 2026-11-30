@@ -31,7 +31,10 @@ const char* kAlgorithms[] = {
     "brixelizer-dense-manual",
     "brixelizer-atlas-manual",
     "amd-brixelizer-native",
-    "aabb-roma-brick-snap16"
+    "aabb-roma-brick-snap16",
+    "fast-hdda-vvgi",
+    "hdda-packed-legacy",
+    "gvdb-source"
 };
 uint64_t volume(uint3 d)
 {
@@ -69,6 +72,9 @@ extern "C" FALCOR_API_EXPORT void registerPlugin(PluginRegistry& registry)
             p.def("rebuild", &RayTraversalExperiment::rebuild);
             p.def("getStats", [](const RayTraversalExperiment& self) { return self.getStatistics().toPython(); });
             p.def("saveResults", &RayTraversalExperiment::saveResults);
+            p.def("runGVDBQA", &RayTraversalExperiment::runGVDBQA);
+            p.def("runGVDBSourceQA", &RayTraversalExperiment::runGVDBSourceQA);
+            p.def("runGodotQA", &RayTraversalExperiment::runGodotQA);
         }
     );
 }
@@ -179,7 +185,7 @@ void RayTraversalExperiment::setAlgorithm(const std::string& s)
         {
             if (mAlgorithm != i)
             {
-                if (mAlgorithm >= 15 || i >= 15) releaseData();
+                if (mAlgorithm == 15 || mAlgorithm == 16 || i == 15 || i == 16) releaseData();
                 mAlgorithm = i;
                 mpTrace = nullptr;
             }
@@ -217,6 +223,15 @@ void RayTraversalExperiment::releaseData()
     mpInstances = nullptr;
     mpHierarchy = nullptr;
     mpPacked = nullptr;
+    mpGVDBNodes = nullptr;
+    mpGVDBMasks = nullptr;
+    mpGVDBChildren = nullptr;
+    mpGVDBActive = nullptr;
+    mGVDBBytes = 0;
+    mGVDBBuildMs = 0;
+    mpGodotBlocks = nullptr;
+    mpGodotRegions = nullptr;
+    mGodotMs = 0;
     mpViews = nullptr;
     mpBrixAtlas = nullptr;
     mpBrixBricks = nullptr;
@@ -320,6 +335,10 @@ void RayTraversalExperiment::bindGrid(const ShaderVar& v, uint2 dim)
     bufferIfPresent(v, "occupied", mpOccupancy);
     bufferIfPresent(v, "hierarchy", mpHierarchy);
     bufferIfPresent(v, "packed", mpPacked);
+    auto godotBlocks = v.findMember("godotBlocks");
+    if (godotBlocks.isValid()) godotBlocks = mpGodotBlocks;
+    auto godotRegions = v.findMember("godotRegions");
+    if (godotRegions.isValid()) godotRegions = mpGodotRegions;
     bufferIfPresent(v, "views", mpViews);
     bufferIfPresent(v, "atlas0", mpRoma[0]);
     bufferIfPresent(v, "atlas1", mpRoma[1]);
@@ -539,6 +558,64 @@ void RayTraversalExperiment::buildBinary(RenderContext* c)
     );
     mBinaryMs = mStructureMs;
 }
+void RayTraversalExperiment::bindGVDBSource(const ShaderVar& v)
+{
+    auto cb = v["GVDBSourceCB"];
+    cb["gGVDBDims"] = mDims;
+    cb["gGVDBTopLevel"] = mGVDBTopLevel;
+    cb["gGVDBEpsilon"] = .001f;
+    cb["gGVDBWatchdogLimit"] = 1u << 20;
+    cb["gGVDBLevelInfo"].setBlob(mGVDBLevelInfo, sizeof(mGVDBLevelInfo));
+    bufferIfPresent(v, "gOcc", mpOccupancy);
+    bufferIfPresent(v, "gGVDBNodes", mpGVDBNodes);
+    bufferIfPresent(v, "gGVDBMasks", mpGVDBMasks);
+    bufferIfPresent(v, "gGVDBChildren", mpGVDBChildren);
+    bufferIfPresent(v, "gGVDBActive", mpGVDBActive);
+}
+void RayTraversalExperiment::buildGVDBSource(RenderContext* c)
+{
+    if (mpGVDBNodes) return;
+    uint64_t count = 0, leafCount = 0;
+    uint32_t span = 8;
+    for (uint32_t level = 0; level < 5; ++level)
+    {
+        uint3 shape = divided(mDims, span);
+        FALCOR_CHECK(count + volume(shape) < (1ull << 31), "GVDB source node index overflow");
+        mGVDBLevelInfo[level] = uint4(shape, uint32_t(count));
+        count += volume(shape);
+        if (level == 0) leafCount = count;
+        if (level >= 1 && all(shape == uint3(1))) { mGVDBTopLevel = level; break; }
+        FALCOR_CHECK(level < 4, "GVDB source exceeds upstream MAXLEV=5");
+        span *= 8;
+    }
+    const uint64_t children = (count - leafCount) * 512;
+    FALCOR_CHECK(count * 16 < (1ull << 32) && children < (1ull << 31), "GVDB source buffer index overflow");
+    mGVDBBytes = count * (16 + 16 * 4 + 4) + children * 4;
+    checkAllocation(mGVDBBytes, "GVDB source node pool");
+    mpGVDBNodes = mpDevice->createStructuredBuffer(16, uint32_t(count));
+    mpGVDBMasks = mpDevice->createStructuredBuffer(4, uint32_t(count * 16));
+    mpGVDBChildren = mpDevice->createStructuredBuffer(4, uint32_t(children));
+    mpGVDBActive = mpDevice->createStructuredBuffer(4, uint32_t(count));
+    auto leaf = program("BuildGVDBSource.cs.slang", "buildGVDBLeaves");
+    auto internal = program("BuildGVDBSource.cs.slang", "buildGVDBInternal");
+    mGVDBBuildMs = measure(c, [&]() {
+        for (uint32_t level = 0; level <= mGVDBTopLevel; ++level)
+        {
+            auto pass = level == 0 ? leaf : internal;
+            auto v = pass->getRootVar();
+            bindGVDBSource(v);
+            v["GVDBSourceCB"]["gGVDBBuildLevel"] = level;
+            const uint4 info = mGVDBLevelInfo[level];
+            const uint64_t nodes = volume(uint3(info.x, info.y, info.z));
+            FALCOR_CHECK(nodes <= 65535ull * 64, "GVDB source builder exceeds 1D dispatch capacity");
+            pass->execute(c, uint3(uint32_t(nodes), 1, 1));
+            c->uavBarrier(mpGVDBNodes.get());
+            c->uavBarrier(mpGVDBMasks.get());
+            c->uavBarrier(mpGVDBChildren.get());
+            c->uavBarrier(mpGVDBActive.get());
+        }
+    });
+}
 void RayTraversalExperiment::buildPacked(RenderContext* c)
 {
     if (mpPacked)
@@ -581,6 +658,33 @@ void RayTraversalExperiment::buildPacked(RenderContext* c)
         }
     );
     mPackedMs = mStructureMs;
+}
+void RayTraversalExperiment::buildGodotPacked(RenderContext* c)
+{
+    if (mpGodotBlocks) return;
+    FALCOR_CHECK(all(mDims < uint3(1u << 20)), "Godot 10-bit positions exceed signed integer range");
+    uint3 blocks = divided(mDims, 4), regions = divided(mDims, 8);
+    checkAllocation(volume(blocks) * 8 + volume(regions), "Godot block/region textures");
+    mpGodotBlocks = mpDevice->createTexture3D(blocks.x, blocks.y, blocks.z, ResourceFormat::RG32Uint, 1, nullptr,
+        ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess);
+    mpGodotRegions = mpDevice->createTexture3D(regions.x, regions.y, regions.z, ResourceFormat::R8Uint, 1, nullptr,
+        ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess);
+    auto leaf = program("BuildGodot.cs.slang", "packGodotBlocks");
+    auto reduce = program("BuildGodot.cs.slang", "reduceGodotRegions");
+    for (auto p : {leaf, reduce})
+    {
+        auto v = p->getRootVar();
+        v["BuildGodotCB"]["gDims"] = mDims;
+        v["BuildGodotCB"]["gPattern"] = 0u;
+        bufferIfPresent(v, "gOcc", mpOccupancy);
+        auto b = v.findMember("gGodotBlocks"); if (b.isValid()) b = mpGodotBlocks;
+        auto r = v.findMember("gGodotRegions"); if (r.isValid()) r = mpGodotRegions;
+    }
+    mGodotMs = measure(c, [&]() {
+        leaf->execute(c, blocks);
+        c->uavBarrier(mpGodotBlocks.get());
+        reduce->execute(c, regions);
+    });
 }
 void RayTraversalExperiment::buildROMA(RenderContext* c)
 {
@@ -861,7 +965,11 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
             buildSDF(c);
         else if (mAlgorithm == 3)
             buildBinary(c);
-        else if (mAlgorithm == 4 || mAlgorithm == 5)
+        else if (mAlgorithm == 19)
+            buildGVDBSource(c);
+        else if (mAlgorithm == 4 && !mPackedFull)
+            buildGodotPacked(c);
+        else if (mAlgorithm == 4 || mAlgorithm == 5 || mAlgorithm == 17 || mAlgorithm == 18)
             buildPacked(c);
         else if (mAlgorithm == 6 || mAlgorithm == 7)
         {
@@ -915,6 +1023,7 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
         }
         auto v = mpTrace->getRootVar();
         bindGrid(v, dim);
+        if (mAlgorithm == 19) bindGVDBSource(v);
         v["CameraCB"]["gCameraData"].setBlob(mpScene->getCamera()->getData());
         v["gResult"] = result;
         if (mAlgorithm == 8)
@@ -960,13 +1069,18 @@ Properties RayTraversalExperiment::getStatistics() const
     p["triangles"] = mTriangleCount;
     double structure = mAlgorithm == 3
                            ? mBinaryMs
-                           : ((mAlgorithm == 4 || mAlgorithm == 5) ? mPackedMs : ((mAlgorithm == 6 || mAlgorithm == 7) ? mRomaMs : 0.));
-    if (mAlgorithm >= 10)
+                           : ((mAlgorithm == 4 && !mPackedFull) ? mGodotMs :
+                              ((mAlgorithm == 4 || mAlgorithm == 5 || mAlgorithm == 17 || mAlgorithm == 18) ? mPackedMs : ((mAlgorithm == 6 || mAlgorithm == 7) ? mRomaMs : 0.)));
+    if ((mAlgorithm >= 10 && mAlgorithm <= 14) || mAlgorithm == 16)
         structure = mBrixMs;
 #if FALCOR_NATIVE_BRIXELIZER
     p["nativeUpdateMs"] = mNativeUpdateMs;
     if (mpNative) p["native"] = mpNative->statistics();
 #endif
+    if (mAlgorithm == 19) structure = mGVDBBuildMs;
+    p["gvdbSourceBuildMs"] = mGVDBBuildMs;
+    p["gvdbSourceBytes"] = mGVDBBytes;
+    p["gvdbSourceTopLevel"] = mGVDBTopLevel;
     p["brixelizerBuildMs"] = mBrixMs;
     p["brixelizerBytes"] = mBrixBytes;
     p["brixelizerActiveBricks"] = mBrixActive;
@@ -980,7 +1094,8 @@ Properties RayTraversalExperiment::getStatistics() const
     p["visualizeMs"] = mVisualizeMs;
     p["steadyPassMs"] = mTotalMs;
     p["prepareGpuMs"] =
-        mAlgorithm == 8 ? 0. : (mVoxelMs + (mAlgorithm <= 1 ? mFieldMs : (mAlgorithm >= 10 ? mFieldMs + structure : structure)));
+        mAlgorithm == 8 ? 0. : (mVoxelMs + (mAlgorithm <= 1 ? mFieldMs : ((mAlgorithm >= 10 && mAlgorithm <= 14) ? mFieldMs + structure : structure)));
+    if (mAlgorithm == 16) p["prepareGpuMs"] = mVoxelMs + structure;
 #if FALCOR_NATIVE_BRIXELIZER
     if (mAlgorithm == 15) p["prepareGpuMs"] = mNativeUpdateMs;
 #endif
@@ -1009,6 +1124,146 @@ void RayTraversalExperiment::saveResults(const std::string& filename)
     f.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
     FALCOR_CHECK(f.good(), "Failed writing '{}'", filename);
 }
+void RayTraversalExperiment::runGVDBQA(const std::string& directory)
+{
+    FALCOR_CHECK(mpScene, "runGVDBQA requires a scene-bound pass");
+    auto c=mpDevice->getRenderContext();
+    // Synthetic test resources are local; production grids and cameras are untouched.
+    for(const auto& file:std::filesystem::directory_iterator(directory))
+    {
+        if(file.path().extension()!=".input") continue;
+        std::ifstream f(file.path(),std::ios::binary);
+        uint3 dims; uint32_t count; float cell; float3 lo;
+        auto read=[&](void* data,size_t n) { f.read(static_cast<char*>(data),std::streamsize(n)); FALCOR_CHECK(f.good(),"Invalid GVDB QA fixture"); };
+        read(&dims,12);read(&count,4);read(&cell,4);read(&lo,12);
+        FALCOR_CHECK(all(dims>uint3(0)) && volume(dims)<10000000 && count>0 && count<65536 && cell>0,"Invalid QA dimensions");
+        struct Ray { float4 origin,direction; };
+        std::vector<Ray> rays(count);read(rays.data(),rays.size()*sizeof(Ray));
+        std::vector<uint32_t> bits((volume(dims)+31)/32);read(bits.data(),bits.size()*4);
+        auto occ=mpDevice->createStructuredBuffer(4,uint32_t(bits.size()),ResourceBindFlags::ShaderResource|ResourceBindFlags::UnorderedAccess,MemoryType::DeviceLocal,bits.data());
+        auto rb=mpDevice->createStructuredBuffer(sizeof(Ray),count,ResourceBindFlags::ShaderResource,MemoryType::DeviceLocal,rays.data());
+        uint4 info[6]{};uint3 shape=dims;uint32_t levels=0,offset=0;
+        do {shape=divided(shape,2);info[levels++]=uint4(shape,offset);offset+=uint32_t(volume(shape));} while(levels<6 && any(shape>uint3(1)));
+        auto tree=mpDevice->createStructuredBuffer(4,offset);
+        auto reduce=program("Build.cs.slang","reduceBinary");auto v=reduce->getRootVar();
+        v["gOcc"]=occ;v["gTree"]=tree;
+        uint3 previous=dims;uint32_t src=0;
+        for(uint32_t l=0;l<levels;l++) {
+            auto cb=v["BuildCB"];cb["gDims"]=dims;cb["gSourceShape"]=previous;
+            cb["gDestinationShape"]=uint3(info[l].x,info[l].y,info[l].z);cb["gSourceOffset"]=src;
+            cb["gDestinationOffset"]=info[l].w;cb["gSourceEdge"]=l?2u:1u;
+            linearDispatch(c,reduce,volume(uint3(info[l].x,info[l].y,info[l].z)));c->uavBarrier(tree.get());
+            previous=uint3(info[l].x,info[l].y,info[l].z);src=info[l].w;
+        }
+        auto output=mpDevice->createTexture2D(count,1,ResourceFormat::RGBA32Float,1,1,nullptr,ResourceBindFlags::ShaderResource|ResourceBindFlags::UnorderedAccess);
+        auto trace=program("GVDBHDDAQA.cs.slang","main");v=trace->getRootVar();auto cb=v["GridCB"];
+        cb["gDims"]=dims;cb["gCell"]=cell;cb["gLo"]=lo;cb["gLevelCount"]=levels;cb["gLevelInfo"].setBlob(info,sizeof(info));
+        v["QACB"]["count"]=count;v["occupied"]=occ;v["hierarchy"]=tree;v["qaRays"]=rb;v["qaResult"]=output;
+        trace->execute(c,uint3(count,1,1));auto bytes=c->readTextureSubresource(output.get(),0);
+        auto target=file.path();target.replace_extension(".output");std::ofstream out(target,std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()),std::streamsize(bytes.size()));FALCOR_CHECK(out.good(),"Can't write GVDB QA results");
+    }
+}
+void RayTraversalExperiment::runGVDBSourceQA(const std::string& directory)
+{
+    FALCOR_CHECK(!mEnabled, "GVDB source QA requires a disabled pass");
+    const auto savedCell = mCellSize;
+    auto c = mpDevice->getRenderContext();
+    releaseData();
+    for (const auto& file : std::filesystem::directory_iterator(directory))
+    {
+        if (file.path().extension() != ".input") continue;
+        std::ifstream f(file.path(), std::ios::binary);
+        uint3 dims; uint32_t count; float cell; float3 lo;
+        auto read = [&](void* data, size_t n) { f.read(static_cast<char*>(data), std::streamsize(n)); FALCOR_CHECK(f.good(), "Invalid GVDB source fixture"); };
+        read(&dims, 12); read(&count, 4); read(&cell, 4); read(&lo, 12);
+        FALCOR_CHECK(all(dims > uint3(0)) && volume(dims) < 10000000 && count > 0 && count < 65536 && std::isfinite(cell) && cell > 0, "Invalid GVDB source fixture dimensions");
+        struct Ray { float4 origin, direction; };
+        std::vector<Ray> rays(count); read(rays.data(), rays.size() * sizeof(Ray));
+        std::vector<uint32_t> bits((volume(dims) + 31) / 32); read(bits.data(), bits.size() * 4);
+        releaseData(); mDims = dims; mLo = lo; mCellSize = cell;
+        mpOccupancy = mpDevice->createStructuredBuffer(4, uint32_t(bits.size()), ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess, MemoryType::DeviceLocal, bits.data());
+        buildGVDBSource(c);
+        auto rb = mpDevice->createStructuredBuffer(sizeof(Ray), count, ResourceBindFlags::ShaderResource, MemoryType::DeviceLocal, rays.data());
+        auto output = mpDevice->createTexture2D(count, 1, ResourceFormat::RGBA32Float, 1, 1, nullptr, ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess);
+        auto trace = program("GVDBSourceQA.cs.slang", "main"); auto v = trace->getRootVar();
+        bindGVDBSource(v); v["GridCB"]["gDims"] = dims; v["GridCB"]["gCell"] = cell; v["GridCB"]["gLo"] = lo;
+        v["QACB"]["count"] = count; v["qaRays"] = rb; v["qaResult"] = output;
+        trace->execute(c, uint3(count, 1, 1)); auto bytes = c->readTextureSubresource(output.get(), 0);
+        auto target = file.path(); target.replace_extension(".source-output"); std::ofstream out(target, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size())); FALCOR_CHECK(out.good(), "Cannot save GVDB source QA output");
+    }
+    releaseData(); mDims = uint3(0); mCellSize = savedCell; mDirty = true;
+}
+void RayTraversalExperiment::runGodotQA(const std::string& directory)
+{
+    // Dedicated synthetic source-semantics test. Does not use scene geometry or
+    // modify camera, scene, or production caches. CPU oracle is in Python.
+    auto c = mpDevice->getRenderContext();
+    std::filesystem::create_directories(directory);
+    struct Ray { float4 start, direction; };
+    std::vector<Ray> rays;
+    const uint3 dims(17, 9, 13);
+    uint32_t rng = 20261130;
+    auto random = [&]() { rng = rng * 1664525u + 1013904223u; return float(rng >> 8) / 16777216.f; };
+    auto append = [&](float3 start, float3 dir) { rays.push_back({float4(start,0), float4(normalize(dir),0)}); };
+    for (uint32_t i = 0; i < 2048; i++)
+    {
+        float3 start(random()*dims.x, random()*dims.y, random()*dims.z);
+        float3 dir(random()*2-1, random()*2-1, random()*2-1);
+        append(start, dir);
+    }
+    for (uint32_t axis = 0; axis < 3; axis++) for (float sign : {-1.f,1.f})
+    {
+        float3 dir(0); dir[axis]=sign;
+        append(float3(4,4,4),dir);
+        append(float3(0,0,0),dir);
+        append(float3(16.999f,8.999f,12.999f),dir);
+    }
+    append(float3(.99f,.5f,.5f),float3(.003f,.9999955f,0));
+    append(float3(8,4,6),float3(-1,-1,-1));
+    append(float3(8,4,6),float3(1,1,1));
+    for (float x : {1.f/127.f-1e-6f, 1.f/127.f+1e-6f})
+        for (float s : {-1.f,1.f}) append(float3(3.999f,4.001f,7.999f),float3(s*x,1.f,0));
+    append(float3(3.999f,3.999f,3.999f),float3(1,1,1));
+    append(float3(4.001f,4.001f,4.001f),float3(-1,-1,-1));
+    auto wrapper = [&](float3 start, float3 dir) { rays.push_back({float4(start,1),float4(normalize(dir),0)}); };
+    wrapper(float3(-2,4,6),float3(1,0,0));
+    wrapper(float3(20,4,6),float3(-1,0,0));
+    wrapper(float3(-2,4,6),float3(-1,0,0));
+    wrapper(float3(16.5f,4,6),float3(-1,0,0));
+    wrapper(float3(0,0,0),float3(1,1,1));
+    auto save = [&](const char* name, const void* data, size_t bytes) {
+        std::ofstream f(std::filesystem::path(directory)/name,std::ios::binary);
+        FALCOR_CHECK(f.good(),"Can't write Godot QA output");
+        f.write(reinterpret_cast<const char*>(data),std::streamsize(bytes));
+    };
+    save("rays.bin",rays.data(),rays.size()*sizeof(Ray));
+    auto rayBuffer=mpDevice->createStructuredBuffer(sizeof(Ray),uint32_t(rays.size()),ResourceBindFlags::ShaderResource,MemoryType::DeviceLocal,rays.data());
+    auto result=mpDevice->createTexture2D(uint32_t(rays.size()),1,ResourceFormat::RGBA32Float,1,1,nullptr,ResourceBindFlags::ShaderResource|ResourceBindFlags::UnorderedAccess);
+    uint3 blocks=divided(dims,4), regions=divided(dims,8);
+    auto b=mpDevice->createTexture3D(blocks.x,blocks.y,blocks.z,ResourceFormat::RG32Uint,1,nullptr,ResourceBindFlags::ShaderResource|ResourceBindFlags::UnorderedAccess);
+    auto r=mpDevice->createTexture3D(regions.x,regions.y,regions.z,ResourceFormat::R8Uint,1,nullptr,ResourceBindFlags::ShaderResource|ResourceBindFlags::UnorderedAccess);
+    auto dummy=mpDevice->createStructuredBuffer(4,1);
+    auto leaf=program("BuildGodot.cs.slang","packGodotBlocks"), reduce=program("BuildGodot.cs.slang","reduceGodotRegions"), trace=program("GodotHDDAQA.cs.slang","main");
+    for(uint32_t pattern=1;pattern<=4;pattern++)
+    {
+        for(auto p:{leaf,reduce})
+        {
+            auto v=p->getRootVar(); v["BuildGodotCB"]["gDims"]=dims;v["BuildGodotCB"]["gPattern"]=pattern;
+            auto occ=v.findMember("gOcc");if(occ.isValid())occ=dummy;
+            auto bm=v.findMember("gGodotBlocks");if(bm.isValid())bm=b;
+            auto rm=v.findMember("gGodotRegions");if(rm.isValid())rm=r;
+        }
+        leaf->execute(c,blocks);c->uavBarrier(b.get());reduce->execute(c,regions);c->uavBarrier(r.get());
+        auto v=trace->getRootVar();v["GridCB"]["gDims"]=dims;v["GridCB"]["gCell"]=1.f;v["GridCB"]["gLo"]=float3(0);v["QACB"]["count"]=uint32_t(rays.size());v["testRays"]=rayBuffer;v["qaResult"]=result;v["godotBlocks"]=b;v["godotRegions"]=r;
+        trace->execute(c,uint3(uint32_t(rays.size()),1,1));
+        auto bytes=c->readTextureSubresource(result.get(),0);
+        std::string name="pattern-"+std::to_string(pattern)+".bin";save(name.c_str(),bytes.data(),bytes.size());
+        auto blockBytes=c->readTextureSubresource(b.get(),0);name="blocks-"+std::to_string(pattern)+".bin";save(name.c_str(),blockBytes.data(),blockBytes.size());
+        auto regionBytes=c->readTextureSubresource(r.get(),0);name="regions-"+std::to_string(pattern)+".bin";save(name.c_str(),regionBytes.data(),regionBytes.size());
+    }
+}
 void RayTraversalExperiment::renderUI(Gui::Widgets& w)
 {
     bool enabled = mEnabled;
@@ -1030,8 +1285,10 @@ void RayTraversalExperiment::renderUI(Gui::Widgets& w)
     float omega = mOmega;
     if (w.var("SDF omega", omega, 1.f, 1.99f, .01f))
         setOmega(omega);
-    if (w.checkbox("Full packed levels", mPackedFull))
+    if (w.checkbox("Legacy float packed full levels (switches hdda-packed to legacy)", mPackedFull))
         mpTrace = nullptr;
+    if (mAlgorithm == 4)
+        w.text(mPackedFull ? "Legacy float 64/32/16/8/4/2/1 (not Godot)" : "Godot debug fixed-point 10-bit 8/4/1; quantized ray");
     if (w.checkbox("ROMA any-hit", mAnyHit))
         mpTrace = nullptr;
     Gui::DropdownList angles = {{4, "16 directions"}, {8, "64 directions"}};

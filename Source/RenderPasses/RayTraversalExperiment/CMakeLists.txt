@@ -4,7 +4,9 @@ target_sources(RayTraversalExperiment PRIVATE
     Common.slang Build.cs.slang BuildROMA.cs.slang Trace.cs.slang Visualize.cs.slang
     Brixelizer.slang BuildBrixelizer.cs.slang LICENSE-AMD.txt
     BrickRoma.slang BuildBrickRoma.cs.slang
-    SDF.slang DDA.slang HDDA.slang PackedHDDA.slang FastHDDA.slang ROMA.slang
+    SDF.slang DDA.slang HDDA.slang PackedHDDA.slang PackedHDDA_Legacy.slang BuildGodot.cs.slang GodotHDDAQA.cs.slang LICENSE-GODOT.txt
+    GVDBHDDAQA.cs.slang GVDBSource.slang BuildGVDBSource.cs.slang GVDBSourceQA.cs.slang LICENSE-GVDB.txt
+    FastHDDA.slang FastHDDA_VVGI.slang ROMA.slang
 )
 set(FALCOR_NATIVE_BRIXELIZER_SDK "" CACHE PATH "FidelityFX SDK v1.1.4 root (optional native DX12 Brixelizer)")
 if(FALCOR_NATIVE_BRIXELIZER_SDK AND WIN32)

@@ -1,115 +1,229 @@
 #include "RTXGIDDGI.h"
-
+#include <cmath>
 namespace
 {
 constexpr uint32_t kEntries = 1u << 20;
 const auto kFlags = ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess;
 }
-
+ref<ComputePass> RTXGIDDGI::createWorldCacheScenePass(const char* entry)
+{
+    ProgramDesc desc;
+    desc.addShaderModules(mpScene->getShaderModules());
+    desc.addShaderLibrary("RenderPasses/RTXGIDDGI/LumenWorldCacheScene.cs.slang").csEntry(entry);
+    desc.addTypeConformances(mpScene->getTypeConformances());
+    auto defines=mpScene->getSceneDefines();
+    defines.add(mpSampleGenerator->getDefines());
+    defines.add("PAD_RANDOM_NUMBERS","0");
+    return ComputePass::create(mpDevice,desc,defines,false);
+}
+void RTXGIDDGI::bindWorldCacheScenePass(RenderContext* context,const ref<ComputePass>& pass,const RenderData& data)
+{
+    auto program=pass->getProgram();
+    bool changed=program->addDefine("USE_ANALYTIC_LIGHTS",mpScene->useAnalyticLights()?"1":"0");
+    changed|=program->addDefine("USE_ENV_LIGHT",mpScene->useEnvLight()?"1":"0");
+    changed|=program->addDefine("USE_ENV_BACKGROUND",mpScene->useEnvBackground()?"1":"0");
+    changed|=program->addDefine("USE_EMISSIVE_LIGHTS",mpScene->useEmissiveLights()?"1":"0");
+    changed|=program->addDefine("is_valid_gViewW",data.getTexture("viewW")?"1":"0");
+    if(changed || !pass->hasVars()) pass->setVars(ProgramVars::create(mpDevice,program.get()));
+    auto root=pass->getRootVar();
+    mpScene->bindShaderDataForRaytracing(context,root["gScene"],0);
+    mpSampleGenerator->bindShaderData(root);
+    uint32_t stage=pass==mpWorldCacheGenerate?1u:pass==mpWorldCacheLast?3u:pass==mpWorldCacheDirect?4u:7u;
+    bindWorldCache(root,stage);
+    root["gVBuffer"]=data.getTexture("vbuffer"); root["gViewW"]=data.getTexture("viewW");
+    root["gProbeSampler"]=mpSampler; root["gDiagnostics"]=mpDiagnostics;
+    if(mpEnvMapSampler && mpScene->useEnvLight()) mpEnvMapSampler->bindShaderData(root["gEnvMapSampler"]);
+    if(mpEnvMapSampler) root["gSafeEnvironment"]=mpEnvMapSampler->getEnvMap()->getEnvMap();
+    auto cb=root["PerFrameCB"];
+    cb["gFrameCount"]=mFrame; cb["gFrameDim"]=data.getDefaultTextureDims(); cb["gAdjustPrimaryShadingNormals"]=false;
+}
 void RTXGIDDGI::prepareWorldCache(RenderContext* context)
 {
-    if (mReallocate || !mpWCState)
+    if (!mpWCBlueNoise)
     {
-        // The shared host supplies material/light bindings and FG only. This
-        // backend owns no DDGI volume and dispatches no SDK probe work.
+        mpWCBlueNoise=Texture::createFromFile(mpDevice,getRuntimeDirectory()/"data/worldcache/ue_vec2_128x128x64.png",false,false);
+        FALCOR_CHECK(mpWCBlueNoise && mpWCBlueNoise->getWidth()==128u && mpWCBlueNoise->getHeight()==8192u,"Official WorldCache Vec2 blue-noise asset is missing or invalid.");
+    }
+    if (!mpWCKeys)
+    {
         mpVolume = nullptr; mpRayData = nullptr;
         mpIrradiance = mpDistance = mpProbeData = mpVariability = nullptr;
-        if (!mpWCState)
+        if (!mpWCKeys)
         {
-            mpWCState = mpDevice->createStructuredBuffer(4, kEntries, kFlags);
-            mpWCKeys = mpDevice->createStructuredBuffer(16, kEntries, kFlags);
-            mpWCLighting = mpDevice->createStructuredBuffer(16, kEntries, kFlags);
-            mpWCAccumulation = mpDevice->createStructuredBuffer(16, kEntries, kFlags);
-            mpWCAge = mpDevice->createStructuredBuffer(4, kEntries, kFlags);
-            mpWCStats = mpDevice->createStructuredBuffer(4, 4, kFlags);
+            mpWCKeys = mpDevice->createStructuredBuffer(4,kEntries,kFlags);
+            mpWCState = mpDevice->createTypedBuffer(ResourceFormat::R16Uint,kEntries,kFlags);
+            mpWCLighting = mpDevice->createTypedBuffer(ResourceFormat::R11G11B10Float,kEntries,kFlags);
+            mpWCAccumulation = mpDevice->createStructuredBuffer(16,kEntries,kFlags);
+            mpWCStats = mpDevice->createStructuredBuffer(4,4,kFlags);
         }
-        if (!mpDiagnostics) mpDiagnostics = mpDevice->createStructuredBuffer(4, 4, kFlags);
+        if (!mpDiagnostics) mpDiagnostics = mpDevice->createStructuredBuffer(4,4,kFlags);
         mReallocate = false;
         mWorldCacheReset = true;
     }
-    if (!mWorldCacheTrace.program)
-        buildRayProgram(mWorldCacheTrace, "RenderPasses/RTXGIDDGI/RTXGIDDGI.rt.slang", "updateWorldCache");
-    if (!mpWorldCacheResolve)
-        mpWorldCacheResolve = ComputePass::create(mpDevice, "RenderPasses/RTXGIDDGI/LumenWorldCache.cs.slang", "resolve");
-    if (mWorldCacheReset || mResetPending)
+    const char* shader="RenderPasses/RTXGIDDGI/RTXGIDDGI.rt.slang";
+    if (!mpWCLightGridCount)
     {
-        for (auto buffer : {mpWCState, mpWCKeys, mpWCLighting, mpWCAccumulation, mpWCAge, mpWCStats, mpDiagnostics})
-            context->clearUAV(buffer->getUAV().get(), uint4(0));
-        mUpdatedFrames = mWorldCacheFrames = 0;
-        mWorldCacheReset = mResetPending = false;
+        mpWCLightGridCount=mpDevice->createStructuredBuffer(4,16u*16u*16u*8u,kFlags);
+        mpWCLightGridIndices=mpDevice->createStructuredBuffer(4,16u*16u*16u*8u*128u,kFlags);
+    }
+    if (!mpWorldCacheLightGrid) mpWorldCacheLightGrid=createWorldCacheScenePass("buildWorldCacheLightGrid");
+    if (!mpWorldCacheGenerate) mpWorldCacheGenerate=createWorldCacheScenePass("generateWorldCachePaths");
+    if (!mWorldCacheTrace.program) buildRayProgram(mWorldCacheTrace,shader,"updateWorldCache");
+    if (!mpWorldCacheLast) mpWorldCacheLast=createWorldCacheScenePass("traceWorldCacheLastBounce");
+    if (!mpWorldCacheDirect) mpWorldCacheDirect=createWorldCacheScenePass("directWorldCache");
+    if (!mpWorldCacheResolve) mpWorldCacheResolve=ComputePass::create(mpDevice,"RenderPasses/RTXGIDDGI/LumenWorldCache.cs.slang","resolve");
+    if (!mpWorldCacheBackprop) mpWorldCacheBackprop=ComputePass::create(mpDevice,"RenderPasses/RTXGIDDGI/LumenWorldCache.cs.slang","backprop");
+    // Only the explicit WC invalidation channel owns persistent history.
+    // Shared DDGI/WRC option changes must not clear this backend.
+    mReallocate = false;
+    if (mWorldCacheReset)
+    {
+        for (auto b:{mpWCKeys,mpWCState,mpWCLighting,mpWCAccumulation,mpWCStats,mpDiagnostics}) context->clearUAV(b->getUAV().get(),uint4(0));
+        mUpdatedFrames=mWorldCacheFrames=0;
+        mWorldCacheReset=mResetPending=false;
+        mWCNeedsFill=true;
+    }
+    mResetPending = false;
+    if (mOptions.update || mWCNeedsFill) mWCCacheOrigin=mpScene->getCamera()->getPosition();
+    if (mpEnvMapSampler && mpScene->useEnvLight())
+    {
+        auto source=mpEnvMapSampler->getEnvMap()->getEnvMap();
+        if (source!=mpWCSkySource || !mpWCSkyCube)
+        {
+            mpWCSkySource=source;
+            mpWCSkyCube=mpDevice->createTextureCube(6,6,ResourceFormat::RGBA32Float,1,1,nullptr,kFlags);
+            mpWCSkyMipSource=mpDevice->createTexture2D(source->getWidth(),source->getHeight(),ResourceFormat::RGBA32Float,1,Texture::kMaxPossible,nullptr,kFlags|ResourceBindFlags::RenderTarget);
+            auto copy=ComputePass::create(mpDevice,"RenderPasses/RTXGIDDGI/SanitizeEnvironment.cs.slang","main");
+            copy->getRootVar()["gSource"]=source; copy->getRootVar()["gDestination"]=mpWCSkyMipSource;
+            copy->execute(context,source->getWidth(),source->getHeight());
+            mpWCSkyMipSource->generateMips(context);
+            if(!mpWCSkySourceSampler)
+            {
+                Sampler::Desc desc; desc.setFilterMode(TextureFilteringMode::Linear,TextureFilteringMode::Linear,TextureFilteringMode::Linear);
+                desc.setAddressingMode(TextureAddressingMode::Wrap,TextureAddressingMode::Clamp,TextureAddressingMode::Clamp);
+                mpWCSkySourceSampler=mpDevice->createSampler(desc);
+            }
+            if(!mpWCSkyPrefilter) mpWCSkyPrefilter=ComputePass::create(mpDevice,"RenderPasses/RTXGIDDGI/WorldCacheSky.cs.slang","main");
+            auto sky=mpWCSkyPrefilter->getRootVar();
+            sky["gSource"]=mpWCSkyMipSource; sky["gSampler"]=mpWCSkySourceSampler;
+            sky["gCube"].setUav(mpWCSkyCube->getUAV(0,0,6));
+            mpWCSkyPrefilter->execute(context,uint3(6,6,6));
+            context->uavBarrier(mpWCSkyCube.get());
+        }
     }
 }
-
-void RTXGIDDGI::bindWorldCache(const ShaderVar& root)
+void RTXGIDDGI::bindWorldCache(const ShaderVar& root,uint32_t stage)
 {
-    root["gWCState"] = mpWCState;
-    root["gWCKeys"] = mpWCKeys;
-    root["gWCLighting"] = mpWCLighting;
-    root["gWCAccumulation"] = mpWCAccumulation;
-    root["gWCAge"] = mpWCAge;
-    root["gWCStats"] = mpWCStats;
-    auto cb = root["WorldCacheCB"];
-    cb["gWCSize"] = kEntries;
-    cb["gWCDensity"] = mOptions.worldCacheDensity;
-    cb["gWCDownsample"] = mOptions.worldCacheDownsample;
-    cb["gWCBounces"] = mOptions.worldCacheBounces;
-    cb["gWCHistory"] = mOptions.worldCacheHistory;
-    cb["gWCMaxAge"] = 64u;
-    cb["gWCMinCell"] = 0.025f;
-    cb["gWCMaxIntensity"] = mOptions.worldCacheMaxIntensity;
-    cb["gWCCamera"] = mpScene->getCamera()->getPosition();
+    if(stage==1u) root["gWCBlueNoise"]=mpWCBlueNoise;
+    if(stage==2u || stage==3u) {root["gWCSkyCube"]=mpWCSkyCube; root["gWCSkySampler"]=mpSampler;}
+    if(stage==4u || stage==7u)
+    {
+        root["gWCLightGridCount"]=mpWCLightGridCount; root["gWCLightGridIndices"]=mpWCLightGridIndices;
+        root["WorldCacheLightGridCB"]["gWCLightGridOrigin"]=mpScene->getCamera()->getPosition();
+    }
+    if(stage==0u || stage==2u || stage==3u || stage==6u) root["gWCKeys"]=mpWCKeys;
+    if(stage==6u) root["gWCState"]=mpWCState;
+    if(stage==0u || stage==3u || stage==5u || stage==6u) root["gWCLighting"]=mpWCLighting;
+    if(stage==5u || stage==6u) root["gWCAccumulation"]=mpWCAccumulation;
+#if 0 // Official non-debug path has no per-lookup/per-entry diagnostic atomics.
+    root["gWCStats"]=mpWCStats;
+#endif
+    if(stage>=1u && stage<=5u) root["gWCSortKey"]=mpWCSortKey;
+    if(stage>=1u && stage<=4u) root["gWCHitRay"]=mpWCHitRay;
+    if(stage==2u || stage==4u) {root["gWCHitT"]=mpWCHitT;root["gWCNormal"]=mpWCNormal;root["gWCEmissive"]=mpWCEmissive;}
+    if(stage==2u || stage==3u || stage==5u) root["gWCContinuation"]=mpWCContinuation;
+    if(stage==2u || stage==4u || stage==5u) {root["gWCEntry"]=mpWCEntry;root["gWCAlbedo"]=mpWCAlbedo;}
+    if(stage==4u || stage==5u) root["gWCDirect"]=mpWCDirect;
+    if(stage>=1u && stage<=3u) {root["gWCLastRay"]=mpWCLastRay;root["gWCLastVertex"]=mpWCLastVertex;}
+    float cell=2.f*mOptions.worldCacheFirstRadius/float(mOptions.worldCacheResolution);
+    float3 camera=mpScene->getCamera()->getPosition(), snapped;
+    int3 coord;
+    for (uint32_t axis=0;axis<3;++axis)
+    {
+        double c=std::floor(double(camera[axis])/double(cell));
+        coord[axis]=int32_t(uint32_t(int64_t(c)));
+        snapped[axis]=float(c*double(cell));
+    }
+    auto cb=root["WorldCacheCB"];
+    cb["gWCSize"]=kEntries; cb["gWCDownsample"]=mWCDownsample;
+    cb["gWCBounces"]=mOptions.worldCacheBounces; cb["gWCHistory"]=mOptions.worldCacheHistory;
+    cb["gWCMaxAge"]=64u; cb["gWCFilter"]=mOptions.worldCacheFilter?1u:0u;
+    cb["gWCMinCell"]=cell; cb["gWCMaxIntensity"]=mOptions.worldCacheMaxIntensity;
+    cb["gWCCamera"]=mWCCacheOrigin;
+    cb["gWCDistanceScaleSq"]=4.f/(mOptions.worldCacheFirstRadius*mOptions.worldCacheFirstRadius);
+    cb["gWCSnappedCamera"]=snapped; cb["gWCSnappedCell"]=coord;
+    cb["gWCFrame"]=mWorldCacheFrames;
+    cb["gWCMaxCellOffset"]=mOptions.worldCacheResolution/2u+1u+8u;
+    cb["gWCPathDim"]=mWCPathDim; cb["gWCMaxVertices"]=mWCMaxVertices;
+    cb["gWCContinueProbability"]=mOptions.worldCacheContinueProbability;
+    cb["gWCViewPreExposure"]=1.f; cb["gWCCachePreExposure"]=1.f/16.f;
+    cb["gWCTraceDistance"]=mOptions.worldCacheTraceDistance; // UE post-process default 20000 cm.
 }
-
-void RTXGIDDGI::updateWorldCache(RenderContext* context, const RenderData& data)
+void RTXGIDDGI::updateWorldCache(RenderContext* context,const RenderData& data)
 {
-    FALCOR_PROFILE(context, "WorldCacheUpdate");
-    context->clearUAV(mpWCStats->getUAV().get(), uint4(0));
+    FALCOR_PROFILE(context,"WorldCacheUpdate");
+    uint32_t vertices=std::max(mOptions.worldCacheBounces-1u,1u);
+    const uint2 frameDim=data.getDefaultTextureDims();
+    const uint32_t maxPathHeight=16384u/vertices;
+    uint32_t effectiveDownsample=std::max(mOptions.worldCacheDownsample,std::max((frameDim.x+8191u)/8192u,(frameDim.y+maxPathHeight-1u)/maxPathHeight));
+    mWCDownsample=effectiveDownsample;
+    uint2 dim=(frameDim+uint2(effectiveDownsample-1u))/effectiveDownsample;
+    if (any(dim!=mWCPathDim) || vertices!=mWCMaxVertices || !mpWCHitT)
     {
-        FALCOR_PROFILE(context, "CachePaths");
-        bindRayProgram(mWorldCacheTrace, data);
-        uint2 dim = (data.getDefaultTextureDims() + uint2(mOptions.worldCacheDownsample - 1u)) / mOptions.worldCacheDownsample;
-        mpScene->raytrace(context, mWorldCacheTrace.program.get(), mWorldCacheTrace.vars, uint3(dim, 1));
+        mWCPathDim=dim; mWCMaxVertices=vertices;
+        auto tex=[&](ResourceFormat format,bool perPath=false){return mpDevice->createTexture2D(dim.x,dim.y*(perPath?1u:vertices),format,1,1,nullptr,kFlags);};
+        mpWCHitT=tex(ResourceFormat::R32Float); mpWCSortKey=tex(ResourceFormat::R16Uint);
+        mpWCHitRay=tex(ResourceFormat::RGBA32Uint); mpWCContinuation=tex(ResourceFormat::R11G11B10Float);
+        mpWCEntry=tex(ResourceFormat::R32Uint); mpWCAlbedo=tex(ResourceFormat::R11G11B10Float);
+        mpWCNormal=tex(ResourceFormat::R32Uint); mpWCEmissive=tex(ResourceFormat::R11G11B10Float);
+        mpWCDirect=tex(ResourceFormat::R11G11B10Float); mpWCLastRay=tex(ResourceFormat::RGBA32Uint,true);
+        mpWCLastVertex=tex(ResourceFormat::R32Uint,true);
     }
-    for (auto buffer : {mpWCAccumulation, mpWCState, mpWCKeys, mpWCStats}) context->uavBarrier(buffer.get());
-    {
-        FALCOR_PROFILE(context, "CacheResolve");
-        bindWorldCache(mpWorldCacheResolve->getRootVar());
-        mpWorldCacheResolve->execute(context, uint3(kEntries, 1, 1));
-    }
-    for (auto buffer : {mpWCLighting, mpWCAccumulation, mpWCState, mpWCAge, mpWCStats}) context->uavBarrier(buffer.get());
-    ++mWorldCacheFrames;
+    context->clearUAV(mpWCStats->getUAV().get(),uint4(0));
+    // Falcor prepares barriers for resources actually bound by each next stage.
+    // Do not add a blanket barrier over every unrelated path/cache resource.
+    auto barrier=[](){};
+    auto trace=[&](RayProgram& p,uint2 extent){bindRayProgram(p,data);mpScene->raytrace(context,p.program.get(),p.vars,uint3(extent,1));};
+    auto compute=[&](const ref<ComputePass>& p,uint2 extent){bindWorldCacheScenePass(context,p,data);p->execute(context,uint3(extent,1));};
+    {FALCOR_PROFILE(context,"WorldLightGrid");bindWorldCacheScenePass(context,mpWorldCacheLightGrid,data);mpWorldCacheLightGrid->execute(context,uint3(16u*16u*16u*8u,1,1));}
+    context->uavBarrier(mpWCLightGridCount.get()); context->uavBarrier(mpWCLightGridIndices.get());
+    {FALCOR_PROFILE(context,"GeneratePaths");compute(mpWorldCacheGenerate,dim);} barrier();
+    {FALCOR_PROFILE(context,"MaterialTrace");trace(mWorldCacheTrace,dim);} barrier();
+    if(mOptions.worldCacheBounces>vertices) {FALCOR_PROFILE(context,"LastBounce");compute(mpWorldCacheLast,dim);} barrier();
+    {FALCOR_PROFILE(context,"DirectLighting");compute(mpWorldCacheDirect,uint2(dim.x,dim.y*vertices));} barrier();
+    {FALCOR_PROFILE(context,"Backprop");bindWorldCache(mpWorldCacheBackprop->getRootVar(),5u);mpWorldCacheBackprop->execute(context,uint3(dim,1));} barrier();
+    {FALCOR_PROFILE(context,"CacheUpdate");bindWorldCache(mpWorldCacheResolve->getRootVar(),6u);mpWorldCacheResolve->execute(context,uint3(kEntries,1,1));} barrier();
+    ++mWorldCacheFrames; mWCNeedsFill=false;
 }
-
 void RTXGIDDGI::renderWorldCacheUI(Gui::Widgets& widgets)
 {
-    widgets.text(mOptions.sharc ? "SHaRC | NVIDIA SDK 1.8.3" : "WorldCache | experimental Falcor adaptation");
-    widgets.text("Independent diffuse surface cache; no DDGI probes.");
-    widgets.text("Cache updates: " + std::to_string(mWorldCacheFrames));
-    auto o = mOptions;
-    Properties p;
-    if (widgets.checkbox("Update cache", o.update)) p["updateEnabled"] = o.update;
-    if (widgets.button("Reset cache")) reset();
-    if (o.sharc)
+    widgets.text(mOptions.sharc?"SHaRC | NVIDIA SDK 1.8.3":"WorldCache | UE diffuse port f914da43");
+    widgets.text("Independent surface radiance cache; no DDGI probes.");
+    widgets.text("Cache updates: "+std::to_string(mWorldCacheFrames));
+    auto o=mOptions; Properties p;
+    if(widgets.checkbox("Update cache",o.update)) p["updateEnabled"]=o.update;
+    if(widgets.button("Reset cache")) reset();
+    if(o.sharc)
     {
-        if (widgets.var("Cell density", o.sharcSceneScale, 1.f, 63.f)) p["sharcSceneScale"] = o.sharcSceneScale;
+        if(widgets.var("Cell density",o.sharcSceneScale,1.f,63.f)) p["sharcSceneScale"]=o.sharcSceneScale;
         widgets.text("Official defaults: downscale 5, max vertices 8, history 20.");
-        widgets.text("4M entries, stale age 60, material demodulation on.");
     }
     else
     {
-        if (widgets.var("Cell density", o.worldCacheDensity, 1.f, 63.f)) p["worldCacheDensity"] = o.worldCacheDensity;
-        if (widgets.var("Path downsample", o.worldCacheDownsample, 1u, 32u)) p["worldCacheDownsample"] = o.worldCacheDownsample;
-        if (widgets.var("Cache path bounces", o.worldCacheBounces, 1u, 8u)) p["worldCacheBounces"] = o.worldCacheBounces;
-        if (widgets.var("Cache history", o.worldCacheHistory, 1u, 255u)) p["worldCacheHistory"] = o.worldCacheHistory;
-        if (widgets.var("Radiance clamp (0 = off)", o.worldCacheMaxIntensity, 0.f, 10000.f)) p["worldCacheMaxIntensity"] = o.worldCacheMaxIntensity;
+        if(widgets.var("First clipmap radius (m)",o.worldCacheFirstRadius,.32f,81.92f)) p["worldCacheFirstRadius"]=o.worldCacheFirstRadius;
+        if(widgets.var("Clipmap resolution",o.worldCacheResolution,2u,228u)) p["worldCacheResolution"]=o.worldCacheResolution;
+        if(widgets.var("Continue probability",o.worldCacheContinueProbability,0.f,1.f)) p["worldCacheContinueProbability"]=o.worldCacheContinueProbability;
+        if(widgets.var("Path downsample",o.worldCacheDownsample,1u,32u)) p["worldCacheDownsample"]=o.worldCacheDownsample;
+        if(widgets.var("Max bounces (includes terminal)",o.worldCacheBounces,1u,8u)) p["worldCacheBounces"]=o.worldCacheBounces;
+        if(widgets.var("Cache history",o.worldCacheHistory,1u,255u)) p["worldCacheHistory"]=o.worldCacheHistory;
+        if(widgets.var("Ray intensity clamp (0 = black)",o.worldCacheMaxIntensity,0.f,10000.f)) p["worldCacheMaxIntensity"]=o.worldCacheMaxIntensity;
     }
-    if (auto gather = widgets.group("Final gather", true))
+    if(auto gather=widgets.group("Final gather",true))
     {
-        uint32_t resolution = o.halfResolutionGather ? 0u : 1u;
-        if (gather.dropdown("Resolution", {{0, "Half"}, {1, "Full"}}, resolution)) p["halfResolutionGather"] = resolution == 0;
-        if (gather.checkbox("Jitter sample position", o.jitterHalfGather)) p["jitterHalfGather"] = o.jitterHalfGather;
+        uint32_t resolution=o.halfResolutionGather?0u:1u;
+        if(gather.dropdown("Resolution",{{0,"Half"},{1,"Full"}},resolution)) p["halfResolutionGather"]=resolution==0;
+        if(gather.checkbox("Jitter sample position",o.jitterHalfGather)) p["jitterHalfGather"]=o.jitterHalfGather;
         gather.text("Same FG and reconstruction as DDGI. ReSTIR disabled.");
-        gather.text("Accumulate > Enabled controls screen accumulation.");
     }
-    if (!p.empty()) setProperties(p);
+    if(!p.empty()) setProperties(p);
 }

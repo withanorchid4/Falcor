@@ -614,7 +614,16 @@ float3 gatherReflection(ShadingData primary, uint lobes, DDGIVolumeDescGPU volum
         radiance = sharcQueryPath(sd, payload.hitT, sample.weight, sg);
 #elif LUMEN_WORLD_CACHE
         if (!sd.frontFacing && !sd.mtl.isDoubleSided()) return float3(0.f);
-        radiance = wcLookup(sd.posW, sd.getOrientedFaceNormal());
+        bool cacheValid;
+        if (gWCFilter != 0u) cacheValid = wcLookupFiltered(sd.posW, sd.getOrientedFaceNormal(), sampleNext2D(sg), radiance);
+        else cacheValid = wcLookupValid(sd.posW, sd.getOrientedFaceNormal(), radiance);
+        if (!cacheValid)
+        {
+            // Match the cached outgoing-radiance contract on a miss. This is a
+            // direct-only cold-start fallback, not a second indirect estimator.
+            let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
+            radiance = wcClampRadiance(finiteRadiance(material.getProperties(sd).emission, 0u) + evaluateAnalyticDirect(sd, material, true, sg));
+        }
 #else
         bool cached = false;
 #if FG_USE_CACHES

@@ -30,7 +30,7 @@ public:
     void renderUI(Gui::Widgets& widgets) override;
     void setScene(RenderContext* context, const ref<Scene>& scene) override;
     void onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags) override;
-    void reset() { mResetPending = true; }
+    void reset() { mResetPending = true; mWorldCacheReset = true; }
     uint32_t getUpdatedFrames() const { return mUpdatedFrames; }
     const std::string& getStatus() const { return mStatus; }
     Properties getStats() const;
@@ -72,7 +72,10 @@ private:
         bool sharc = false; // Independent SHaRC backend within the shared world-cache/FG host.
         float sharcSceneScale = 20.f;
         uint32_t worldCacheDownsample = 8, worldCacheBounces = 3, worldCacheHistory = 16;
-        float worldCacheDensity = 20.f, worldCacheMaxIntensity = 0.f;
+        float worldCacheDensity = 20.f, worldCacheMaxIntensity = 40.f;
+        float worldCacheFirstRadius = 5.12f, worldCacheContinueProbability = .5f, worldCacheTraceDistance = 200.f;
+        uint32_t worldCacheResolution = 80;
+        bool worldCacheFilter = false; // Optional UE tangent-plane filter; can blur across surface boundaries.
         bool finalGather = false;
         bool hoistNormalOct = true;
         bool skipDirectionNormalize = true;
@@ -149,12 +152,22 @@ private:
     ref<Buffer> mpSharcHash, mpSharcAccum, mpSharcResolved, mpSharcStats;
     float3 mSharcPreviousCamera = float3(0.f);
     void updateWorldCache(RenderContext* context, const RenderData& data);
-    void bindWorldCache(const ShaderVar& root);
+    void bindWorldCache(const ShaderVar& root, uint32_t stage = 0); // 0 consumer,1 generate,2 trace,3 last,4 direct,5 backprop,6 update,7 grid
     void renderWorldCacheUI(Gui::Widgets& widgets);
     RayProgram mWorldCacheTrace;
-    ref<ComputePass> mpWorldCacheResolve;
-    ref<Buffer> mpWCState, mpWCKeys, mpWCLighting, mpWCAccumulation, mpWCAge, mpWCStats;
-    bool mWorldCacheReset = true;
+    ref<ComputePass> mpWorldCacheLightGrid, mpWorldCacheGenerate, mpWorldCacheLast, mpWorldCacheDirect, mpWorldCacheResolve, mpWorldCacheBackprop;
+    ref<Buffer> mpWCLightGridCount, mpWCLightGridIndices;
+    ref<Texture> mpWCSkyCube, mpWCSkySource, mpWCSkyMipSource, mpWCBlueNoise;
+    ref<Sampler> mpWCSkySourceSampler;
+    ref<ComputePass> mpWCSkyPrefilter;
+    ref<ComputePass> createWorldCacheScenePass(const char* entry);
+    void bindWorldCacheScenePass(RenderContext* context, const ref<ComputePass>& pass, const RenderData& data);
+    ref<Buffer> mpWCState, mpWCKeys, mpWCLighting, mpWCAccumulation, mpWCStats;
+    ref<Texture> mpWCHitT, mpWCSortKey, mpWCHitRay, mpWCContinuation, mpWCEntry, mpWCAlbedo, mpWCNormal, mpWCEmissive, mpWCDirect, mpWCLastRay, mpWCLastVertex;
+    uint2 mWCPathDim = uint2(0);
+    uint32_t mWCMaxVertices = 0, mWCDownsample = 8;
+    float3 mWCCacheOrigin = float3(0.f);
+    bool mWorldCacheReset = true, mWCNeedsFill = true;
     uint32_t mWorldCacheFrames = 0;
     void buildRayProgram(RayProgram& ray, const char* shader, const char* entry);
     void createPrograms();

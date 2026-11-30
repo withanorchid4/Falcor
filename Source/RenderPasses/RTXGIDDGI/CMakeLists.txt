@@ -10,6 +10,8 @@ target_sources(RTXGIDDGI PRIVATE
     LumenWorldCache.cpp
     LumenWorldCache.slang
     LumenWorldCache.cs.slang
+    LumenWorldCacheScene.cs.slang
+    WorldCacheSky.cs.slang
     LumenWorldCacheTrace.slang
     RTXGIDDGI.h
     RTXGIDDGI.cpp
@@ -47,6 +49,8 @@ target_sources(RTXGIDDGI PRIVATE ${FALCOR_RTXGI_DDGI_DIR}/rtxgi-sdk/src/Math.cpp
 # Preserve the SDK's directory layout: its HLSL includes shared C++/HLSL headers
 # through relative paths. Do not rewrite or vendor the third-party sources.
 add_custom_target(RTXGIDDGIShaders
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${FALCOR_OUTPUT_DIRECTORY}/data/worldcache"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/data/worldcache/ue_vec2_128x128x64.png" "${FALCOR_OUTPUT_DIRECTORY}/data/worldcache/ue_vec2_128x128x64.png"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${FALCOR_SHARC_DIR}/include" "${FALCOR_SHADER_OUTPUT_DIRECTORY}/SHARC"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FALCOR_SHARC_DIR}/License.md" "${FALCOR_OUTPUT_DIRECTORY}/SHARC-License.md"
     COMMAND ${CMAKE_COMMAND} -E copy_directory

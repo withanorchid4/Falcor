@@ -83,8 +83,13 @@ Properties RTXGIDDGI::getProperties() const
     p["worldCacheDownsample"] = mOptions.worldCacheDownsample;
     p["worldCacheBounces"] = mOptions.worldCacheBounces;
     p["worldCacheHistory"] = mOptions.worldCacheHistory;
-    p["worldCacheDensity"] = mOptions.worldCacheDensity;
+    p["worldCacheDensity"] = mOptions.worldCacheDensity; // Legacy serialization only.
+    p["worldCacheFirstRadius"] = mOptions.worldCacheFirstRadius;
+    p["worldCacheResolution"] = mOptions.worldCacheResolution;
+    p["worldCacheContinueProbability"] = mOptions.worldCacheContinueProbability;
+    p["worldCacheTraceDistance"] = mOptions.worldCacheTraceDistance;
     p["worldCacheMaxIntensity"] = mOptions.worldCacheMaxIntensity;
+    p["worldCacheFilter"] = mOptions.worldCacheFilter;
     p["gridCounts"] = mOptions.counts;
     p["raysPerProbe"] = mOptions.rays;
     p["optimizedProbeCapture"] = mOptions.optimizedProbeCapture;
@@ -170,7 +175,12 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         else if (name == "worldCacheBounces") next.worldCacheBounces = value;
         else if (name == "worldCacheHistory") next.worldCacheHistory = value;
         else if (name == "worldCacheMaxIntensity") next.worldCacheMaxIntensity = value;
+        else if (name == "worldCacheFilter") { next.worldCacheFilter = value; refreshLighting = true; }
         else if (name == "worldCacheDensity") next.worldCacheDensity = value;
+        else if (name == "worldCacheFirstRadius") next.worldCacheFirstRadius = value;
+        else if (name == "worldCacheResolution") next.worldCacheResolution = value;
+        else if (name == "worldCacheContinueProbability") next.worldCacheContinueProbability = value;
+        else if (name == "worldCacheTraceDistance") next.worldCacheTraceDistance = value;
         else if (name == "gridCounts") next.counts = value;
         else if (name == "raysPerProbe") next.rays = value;
         else if (name == "probeCaptureDiagnosticMode") next.probeCaptureDiagnosticMode = value;
@@ -311,14 +321,20 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         "Invalid WorldCache settings.");
     FALCOR_CHECK(std::isfinite(next.sharcSceneScale) && next.sharcSceneScale >= 1.f && next.sharcSceneScale <= 63.f, "Invalid SHaRC scale.");
     if (next.sharc) next.worldCache = true;
-    if (next.sharcSceneScale != mOptions.sharcSceneScale) mWorldCacheReset = true;
+    if (next.sharc && next.sharcSceneScale != mOptions.sharcSceneScale) mWorldCacheReset = true;
     if (next.worldCache) { next.finalGather = true; next.restirGather = false; next.showProbes = false; next.useWRC = false; next.showWrcCells = false; }
     if (next.worldCache != mOptions.worldCache || next.sharc != mOptions.sharc)
     {
         mReallocate = mResetPending = mRebuildPrograms = true;
+        mWorldCacheReset = true;
         requestRecompile();
     }
-    if (next.worldCacheMaxIntensity != mOptions.worldCacheMaxIntensity || next.worldCacheDensity != mOptions.worldCacheDensity || next.worldCacheBounces != mOptions.worldCacheBounces)
+    FALCOR_CHECK(std::isfinite(next.worldCacheFirstRadius) && next.worldCacheFirstRadius >= .32f && next.worldCacheFirstRadius <= 81.92f &&
+        next.worldCacheResolution >= 2u && next.worldCacheResolution <= 228u &&
+        std::isfinite(next.worldCacheTraceDistance) && next.worldCacheTraceDistance >= .0001f && next.worldCacheTraceDistance <= 10000.f &&
+        std::isfinite(next.worldCacheContinueProbability) && next.worldCacheContinueProbability >= 0.f && next.worldCacheContinueProbability <= 1.f,
+        "Invalid UE World Cache clipmap/continuation settings.");
+    if (next.worldCacheFirstRadius != mOptions.worldCacheFirstRadius || next.worldCacheResolution != mOptions.worldCacheResolution)
         mWorldCacheReset = true;
     mRestirResetPending |= refreshLighting;
     mOptions = next;
@@ -379,7 +395,7 @@ void RTXGIDDGI::onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags
     if (is_set(flags, U::RecompileNeeded | U::GeometryChanged))
     {
         mRebuildPrograms = true;
-        mResetPending = true;
+        if (!mOptions.worldCache || mOptions.sharc) mResetPending = true;
     }
     if (is_set(flags, U::EnvMapChanged)) mpEnvMapSampler = nullptr;
     // Reused surface radiance must not survive changes to its geometry, material, lights or occluders.
@@ -388,7 +404,14 @@ void RTXGIDDGI::onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags
         U::LightsMoved | U::LightIntensityChanged | U::LightPropertiesChanged | U::LightCountChanged | U::LightCollectionChanged |
         U::MaterialsChanged | U::EmissiveMaterialsChanged | U::EnvMapChanged | U::EnvMapPropertiesChanged |
         U::RenderSettingsChanged | U::RecompileNeeded;
-    if (is_set(flags, cacheChanges)) mWrcResetPending = mWorldCacheReset = true;
+    if (is_set(flags, cacheChanges))
+    {
+        mWrcResetPending = true;
+        if (mOptions.sharc) mWorldCacheReset = true;
+    }
+    // UE World Cache adapts continuous lighting/material/geometry changes through
+    // its persistent history. Keep hard invalidation for camera cuts/scene replacement.
+    if (is_set(flags, U::CameraSwitched)) mWorldCacheReset = true;
     // Camera motion is reprojected. Invalidate cached radiance on lighting/geometry/material edits.
     if (is_set(flags, cacheChanges | U::CameraSwitched)) mRestirResetPending = true;
     // Camera::History is reported as CameraPropertiesChanged one frame after a
@@ -437,7 +460,7 @@ void RTXGIDDGI::createPrograms()
     buildRayProgram(mRestirSpatialProgram, kRayShader, "restirSpatial");
     buildRayProgram(mRestirIntegrateProgram, kRayShader, "restirIntegrate");
     mWorldCacheTrace = {};
-    mpWorldCacheResolve = nullptr;
+    mpWorldCacheLightGrid = mpWorldCacheGenerate = mpWorldCacheLast = mpWorldCacheDirect = mpWorldCacheResolve = mpWorldCacheBackprop = nullptr;
     // WRC pipelines are compiled lazily and never replace the original traceProbes entry point.
     mWrcTrace = {};
     mpWrcBuild = mpWrcPrepare = mpWrcShade = mpWrcGather = nullptr;
@@ -877,7 +900,7 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     }
     auto root = ray.vars->getRootVar();
     if (mOptions.sharc) bindSharc(root);
-    else if (mOptions.worldCache) bindWorldCache(root);
+    else if (mOptions.worldCache) bindWorldCache(root, &ray == &mWorldCacheTrace ? 2u : 0u);
     if (useWrcLookup) bindWrcLookup(root);
     if (useWrcLookup || useScreenCache) root["gFgCacheCounters"] = mpFgCacheCounters;
     if (useScreenCache)
@@ -1091,7 +1114,7 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
         uploadConstants();
     }
     if (mOptions.sharc && mOptions.update) updateSharc(context, data);
-    else if (mOptions.worldCache && mOptions.update) updateWorldCache(context, data);
+    else if (mOptions.worldCache && !mOptions.sharc && (mOptions.update || mWCNeedsFill)) updateWorldCache(context, data);
     if (!mOptions.worldCache && mOptions.update)
     {
         FALCOR_PROFILE(context, "ProbeUpdate");
@@ -1358,9 +1381,11 @@ Properties RTXGIDDGI::getStats() const
     }
     if (mOptions.worldCache && !mOptions.sharc && mpWCLighting && !mWorldCacheReset)
     {
-        std::vector<float4> lighting(1u << 20);
-        mpWCLighting->getBlob(lighting.data(), 0, lighting.size() * sizeof(float4));
-        for (const auto& value : lighting) if (!all(isfinite(value))) ++nonFinite;
+        std::vector<uint32_t> lighting(1u << 20);
+        mpWCLighting->getBlob(lighting.data(), 0, lighting.size() * sizeof(uint32_t));
+        // R11G11B10 has unsigned 5-bit exponents in each channel.
+        for (uint32_t value : lighting)
+            if (((value >> 6u) & 31u) == 31u || ((value >> 17u) & 31u) == 31u || ((value >> 27u) & 31u) == 31u) ++nonFinite;
     }
     if (mpDiagnostics)
     {

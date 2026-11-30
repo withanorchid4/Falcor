@@ -1,56 +1,242 @@
-// Included after the shared Falcor material/lighting bridge.
-// Coarse GBuffer paths maintain the cache independently of screen final gather.
-float3 wcCosineDirection(float3 n, inout SampleGenerator sg)
+// World Cache training only. Final Gather and other backends keep their own sampling.
+float3 wcSkyRadiance(float3 direction)
 {
-    float2 u = sampleNext2D(sg);
-    float3 t = normalize(cross(abs(n.z) < .999f ? float3(0, 0, 1) : float3(0, 1, 0), n));
-    return t * (sqrt(u.x) * cos(2.f * M_PI * u.y)) + cross(n, t) * (sqrt(u.x) * sin(2.f * M_PI * u.y)) + n * sqrt(1.f - u.x);
+#if USE_ENV_LIGHT
+    return gWCSkyCube.SampleLevel(gWCSkySampler,gScene.envMap.toLocal(direction),0.f).rgb*gScene.envMap.getIntensity();
+#else
+    return float3(0.f);
+#endif
 }
+float3 wcCosineDirection(float3 n, float2 random)
+{
+    float2 a = 2.f * random - 1.f;
+    float radius, angle;
+    if (a.x == 0.f && a.y == 0.f) { radius = 0.f; angle = 0.f; }
+    else if (abs(a.x) > abs(a.y)) { radius = a.x; angle = (M_PI/4.f) * (a.y/a.x); }
+    else { radius = a.y; angle = M_PI/2.f - (M_PI/4.f) * (a.x/a.y); }
+    float2 disk = radius * float2(cos(angle), sin(angle));
+    float signZ=n.z>=0.f?1.f:-1.f;
+    float basisA=-1.f/(signZ+n.z), b=n.x*n.y*basisA;
+    float3 t=float3(1.f+signZ*basisA*n.x*n.x,signZ*b,-signZ*n.x);
+    float3 bitangent=float3(b,signZ+basisA*n.y*n.y,-n.y);
+    return t*disk.x + bitangent*disk.y + n*sqrt(max(0.f,1.f-dot(disk,disk)));
+}
+RayDesc wcUnpackRay(uint4 packed)
+{
+    RayDesc r;
+    r.Origin = wcRayOrigin(packed); r.Direction = wcUnpackDirection(packed.w);
+    r.TMin = 0.f; r.TMax = gWCTraceDistance;
+    return r;
+}
+#if WC_COMPUTE_STAGE
+float wcPointEnergyEstimate(float distanceSquared,float3 intensity)
+{
+    float window=saturate(1.f-distanceSquared*distanceSquared/256.f);
+    return dot(intensity,float3(.2126f,.7152f,.0722f))*window*window/(max(distanceSquared,1.f)*M_PI);
+}
+[numthreads(64,1,1)]
+void buildWorldCacheLightGrid(uint3 dispatch : SV_DispatchThreadID)
+{
+    uint index=dispatch.x;
+    if(index>=16u*16u*16u*8u) return;
+    uint level=index/(16u*16u*16u), c=index%(16u*16u*16u);
+    uint3 cell=uint3(c%16u,(c/16u)%16u,c/256u);
+    float extent=16.f*exp2(float(level));
+    float cellWidth=2.f*extent/16.f;
+    float3 lo=gWCLightGridOrigin-extent+float3(cell)*cellWidth;
+    float3 hi=lo+cellWidth;
+    uint used=0u;
+    for(uint l=0;l<gScene.getLightCount();++l)
+    {
+        let light=gScene.getLight(l);
+        if(light.type==uint(LightType::Directional) || light.type==uint(LightType::Distant)) continue;
+        // Falcor's shared point model has a 4m finite influence window.
+        // Other analytic types lack an influence radius: retain conservatively.
+        if(light.type==uint(LightType::Point) && light.cosOpeningAngle<=-1.f)
+        {
+            float3 delta=max(max(lo-light.posW,light.posW-hi),float3(0.f));
+            float distanceSquared=dot(delta,delta);
+            if(distanceSquared>16.f || wcPointEnergyEstimate(distanceSquared,light.intensity)<(.001f/.18f)/gWCViewPreExposure) continue;
+        }
+        if(used<128u) gWCLightGridIndices[index*128u+used]=l;
+        ++used;
+    }
+    gWCLightGridCount[index]=min(used,128u);
+}
+[numthreads(8,8,1)]
+void generateWorldCachePaths(uint3 dispatch : SV_DispatchThreadID)
+{
+    uint2 path = dispatch.xy;
+    if(any(path>=gWCPathDim)) return;
+    for (uint i=0;i<gWCMaxVertices;++i) gWCSortKey[wcVertexCoord(path,i)] = 65535u;
+    gWCLastVertex[path] = WC_INVALID;
+    // Tile proposal is independent of every path/lighting random dimension.
+    float2 tileRandom = gWCBlueNoise.Load(int3(path.x & 127u,(gWCFrame & 63u)*128u+(path.y & 127u),0)).rg;
+    uint2 pixel = min(path*gWCDownsample + min(uint2(tileRandom*gWCDownsample),gWCDownsample-1u),gFrameDim-1u);
+    uint2 coord = wcVertexCoord(path,0u);
+    gWCHitRay[coord] = uint4(0xffffffffu,0xffffffffu,0xffffffffu,0u);
+    HitInfo hit = HitInfo(gVBuffer[pixel]);
+    if (!hit.isValid()) return;
+    ShadingData sd = loadTriangleSurface(hit,primaryRayDirection(pixel));
+    if (!validSurface(sd)) return;
+    let material = gScene.materials.getMaterialInstance(sd,ExplicitLodTextureSampler(0.f));
+    let properties = material.getProperties(sd);
+    float3 direction = wcCosineDirection(properties.guideNormal,wcRandom16(path,0u,0u).xy);
+    float3 origin = wcBiasedOrigin(sd.posW,properties.guideNormal,direction,float2(.005f,.0025f));
+    gWCHitRay[coord] = wcPackRay(origin,direction);
+}
+#endif
+#if !WC_COMPUTE_STAGE
 [shader("raygeneration")]
 void updateWorldCache()
 {
-    uint2 tile = DispatchRaysIndex().xy;
-    SampleGenerator sg = SampleGenerator(tile, gFrameCount ^ 0xa51c3u);
-    uint2 pixel = min(tile * gWCDownsample + uint2(sampleNext2D(sg) * float(gWCDownsample)), gFrameDim - 1u);
-    HitInfo first = HitInfo(gVBuffer[pixel]);
-    if (!first.isValid()) return;
-    ShadingData primary = loadTriangleSurface(first, primaryRayDirection(pixel));
-    if (!validSurface(primary)) return;
-    // First version targets diffuse scenes. Material evaluation at cached vertices
-    // uses Falcor diffuse albedo; specular/transmission transport is not cached.
-    float3 normal = primary.getOrientedFaceNormal();
-    RayDesc ray;
-    ray.Origin = computeRayOrigin(primary.posW, normal);
-    // Coverage proposal only: no primary BRDF/throughput is accumulated.
-    ray.Direction = wcCosineDirection(normal, sg);
-    ray.TMin = 0.f; ray.TMax = FLT_MAX;
-    uint previous = WC_INVALID;
-    float3 previousAlbedo = float3(0.f);
-    for (uint bounce = 0; bounce <= gWCBounces; ++bounce)
+    uint2 path = DispatchRaysIndex().xy;
+    uint4 packed = gWCHitRay[wcVertexCoord(path,0u)];
+    if (packed.x == 0xffffffffu) return;
+    for (uint i=0;i<gWCMaxVertices;++i)
     {
-        ProbeRayPayload payload = {};
-        payload.hitT = -1.f;
-        TraceRay(gScene.rtAccel, RAY_FLAG_NONE, 0xff, 0, rayTypeCount, 0, ray, payload);
+        RayDesc ray = wcUnpackRay(packed);
+        ProbeRayPayload payload = {}; payload.hitT = -1.f;
+        TraceRay(gScene.rtAccel,RAY_FLAG_NONE,0xff,0,rayTypeCount,0,ray,payload);
         if (payload.hitT < 0.f)
         {
-            wcAccumulate(previous, previousAlbedo * evaluateProbeMiss(ray.Direction), 0u);
+            if (i>0u) gWCContinuation[wcVertexCoord(path,i-1u)] = wcSkyRadiance(ray.Direction)*gWCViewPreExposure;
             break;
         }
-        ShadingData sd = loadTriangleSurface(HitInfo(payload.hit), ray.Direction);
+        ShadingData sd = loadTriangleSurface(HitInfo(payload.hit),ray.Direction);
         if (!validSurface(sd) || (!sd.frontFacing && !sd.mtl.isDoubleSided())) break;
-        float3 geometryNormal = sd.getOrientedFaceNormal();
-        wcAccumulate(previous, previousAlbedo * wcLookup(sd.posW, geometryNormal), 0u);
-        if (bounce == gWCBounces) break; // Terminal bootstrap; no truncated vertex estimate.
-        let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
+        let material = gScene.materials.getMaterialInstance(sd,ExplicitLodTextureSampler(0.f));
         let properties = material.getProperties(sd);
-        uint slot = wcSlot(wcKey(sd.posW, geometryNormal), true);
-        // Emissive geometry and environment are sampled by continuation rays.
-        // Analytic-light NEE only: no duplicate emissive direct-light estimator.
-        float3 direct = finiteRadiance(properties.emission, 0u) + evaluateAnalyticDirect(sd, material, true, sg);
-        wcAccumulate(slot, direct, 1u);
-        previous = slot;
-        previousAlbedo = finiteRadiance(properties.diffuseReflectionAlbedo, 0u);
-        if (!sampleDiffuseReflection(sd, properties, sg, ray.Direction)) break;
-        ray.Origin = computeRayOrigin(sd.posW, geometryNormal);
+        uint2 coord = wcVertexCoord(path,i);
+        float3 normal = sd.getOrientedFaceNormal();
+        gWCHitT[coord] = payload.hitT;
+        gWCHitRay[coord] = packed;
+        gWCEntry[coord] = wcSlot(wcKey(sd.posW,normal),true);
+        gWCAlbedo[coord] = properties.diffuseReflectionAlbedo;
+        gWCNormal[coord] = wcPackDirection(properties.guideNormal);
+        gWCEmissive[coord] = properties.emission*gWCViewPreExposure;
+        gWCContinuation[coord] = float3(0.f);
+        gWCSortKey[coord] = 0u;
+        float3 direction = wcCosineDirection(normal,wcRandom16(path,i,4u).xy);
+        packed = wcPackRay(wcBiasedOrigin(sd.posW,normal,direction,float2(.001f,.0005f)),direction);
+        bool nextMaterial = i+1u<gWCMaxVertices && wcRandom16(path,i,3u).x<gWCContinueProbability;
+        if (!nextMaterial)
+        {
+            if (gWCBounces>gWCMaxVertices) { gWCLastRay[path]=packed; gWCLastVertex[path]=i; }
+            break;
+        }
+        gWCHitRay[wcVertexCoord(path,i+1u)] = packed;
     }
 }
+#endif
+#if WC_COMPUTE_STAGE
+[numthreads(8,8,1)]
+void traceWorldCacheLastBounce(uint3 dispatch : SV_DispatchThreadID)
+{
+    uint2 path = dispatch.xy;
+    if(any(path>=gWCPathDim)) return;
+    uint i = gWCLastVertex[path];
+    if (i==WC_INVALID) return;
+    RayDesc ray = wcUnpackRay(gWCLastRay[path]);
+    SceneRayQuery<0> query;
+    float hitT;
+    HitInfo hit=query.traceRay(Ray(ray.Origin,ray.Direction,0.f,ray.TMax),hitT);
+    float3 value=float3(0.f);
+    if (!hit.isValid()) value=wcSkyRadiance(ray.Direction);
+    else
+    {
+        ShadingData sd=loadTriangleSurface(hit,ray.Direction);
+        if (validSurface(sd) && (sd.frontFacing || sd.mtl.isDoubleSided())) value=wcLookup(sd.posW,sd.getOrientedFaceNormal());
+    }
+    gWCContinuation[wcVertexCoord(path,i)]=value*gWCViewPreExposure;
+}
+// Explicit-random Falcor light bridge; shared PT/DDGI light semantics remain unchanged.
+bool wcSampleAnalytic(float3 position, LightData light, float2 random, out AnalyticLightSample result)
+{
+    if(light.type==uint(LightType::Point)) return samplePointLight(position,light,result);
+    if(light.type==uint(LightType::Directional)) return sampleDirectionalLight(position,light,result);
+    if(light.type==uint(LightType::Distant)) return sampleDistantLight(position,light,random,result);
+    if(light.type==uint(LightType::Rect)) return sampleRectAreaLight(position,light,random,result);
+    if(light.type==uint(LightType::Disc)) return sampleDiscAreaLight(position,light,random,result);
+    if(light.type==uint(LightType::Sphere)) return sampleSphereAreaLight(position,light,random,result);
+    return false;
+}
+[numthreads(8,8,1)]
+void directWorldCache(uint3 dispatch : SV_DispatchThreadID)
+{
+    uint2 coord=dispatch.xy;
+    if(coord.x>=gWCPathDim.x || coord.y>=gWCPathDim.y*gWCMaxVertices) return;
+    if (gWCSortKey[coord]==65535u || gWCEntry[coord]==WC_INVALID) return;
+    uint4 packed=gWCHitRay[coord];
+    float3 direction=wcUnpackDirection(packed.w);
+    float3 position=wcRayOrigin(packed)+direction*gWCHitT[coord];
+    float3 normal=wcUnpackDirection(gWCNormal[coord]);
+    float3 irradiance=float3(0.f);
+#if USE_ANALYTIC_LIGHTS
+    uint count=gScene.getLightCount();
+    float sumWeight=0.f,selectedWeight=0.f;
+    AnalyticLightSample selected;
+    float3 selectedIrradiance=float3(0.f);
+    uint selectedIndex=WC_INVALID;
+    float3 lightRandom=wcRandom32(coord,0u,1u);
+    float reservoirRandom=lightRandom.x;
+    uint gridCell=wcLightCell(position);
+    uint localCount=gridCell==WC_INVALID?0u:min(gWCLightGridCount[gridCell],128u);
+    float stride=float(localCount)/float(max(min(localCount,16u),1u));
+    float nextLocal=(floor(min(lightRandom.y*localCount,max(float(localCount)-1.f,0.f)))+.5f)/float(max(min(localCount,16u),1u));
+    // Local candidates use the world-cell list; directional lights are all visited.
+    for(uint candidateNumber=0u;candidateNumber<localCount+count;++candidateNumber)
+    {
+        uint l;
+        float invProbability=1.f;
+        if(candidateNumber<localCount)
+        {
+            if(candidateNumber!=uint(nextLocal) || nextLocal>=float(localCount)) continue;
+            l=gWCLightGridIndices[gridCell*128u+candidateNumber];
+            nextLocal+=stride; invProbability=stride;
+        }
+        else
+        {
+            l=candidateNumber-localCount;
+            let test=gScene.getLight(l);
+            if(test.type!=uint(LightType::Directional) && test.type!=uint(LightType::Distant)) continue;
+        }
+        let light=gScene.getLight(l);
+        if(light.type==uint(LightType::Point) && light.cosOpeningAngle<=-1.f)
+        {
+            float3 delta=light.posW-position;
+            if(wcPointEnergyEstimate(dot(delta,delta),light.intensity)<(.001f/.18f)/gWCViewPreExposure) continue;
+        }
+        AnalyticLightSample candidate;
+        if(!wcSampleAnalytic(position,light,wcRandom16(coord,0u,2u).xy,candidate)) continue;
+        float3 contribution=candidate.Li*max(0.f,dot(normal,candidate.dir))*gWCViewPreExposure;
+        float luminance=dot(contribution,float3(.2126f,.7152f,.0722f));
+        float fade=saturate(1.f-pow(.0174532925f/max(luminance,1e-20f),4.f));
+        contribution*=fade*fade;
+        float weight=log2(1.f+dot(contribution,float3(.2126f,.7152f,.0722f)));
+        if(weight<=.0001f) continue;
+        float reservoirWeight=weight*invProbability;
+        float tau=sumWeight/(sumWeight+reservoirWeight);
+        sumWeight+=reservoirWeight;
+        if(reservoirRandom<tau) reservoirRandom/=tau;
+        else
+        {
+            selected=candidate;
+            selectedWeight=f16tof32(f32tof16(min(weight,65504.f)));
+            selectedIrradiance=f16tof32(f32tof16(min(contribution,float3(65504.f))));
+            selectedIndex=l;
+            reservoirRandom=(reservoirRandom-tau)/(1.f-tau);
+        }
+        reservoirRandom=clamp(reservoirRandom,0.f,.99999994f);
+    }
+    if(selectedIndex!=WC_INVALID)
+    {
+        float3 origin=position+normal*(1.f-saturate(dot(normal,selected.dir)))*.0005f;
+        SceneRayQuery<1> shadow;
+        if(shadow.traceVisibilityRay(Ray(origin,selected.dir,.001f,max(selected.distance-.0001f,.001f))))
+            irradiance=selectedIrradiance*(sumWeight/selectedWeight);
+    }
+#endif
+    gWCDirect[coord]=gWCEmissive[coord]+gWCAlbedo[coord]*(irradiance/M_PI);
+}
+#endif

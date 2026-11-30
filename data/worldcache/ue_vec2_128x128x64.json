@@ -1,0 +1,148 @@
+{
+  "ue_commit": "f914da43d1d0536efac934ed3e68f808d48475ff",
+  "source_asset": "Content/EngineMaterials/FastBlueNoise_vec2_128x128x64.uasset",
+  "source_sha256": "2ec202c29d53cf9955449bd2a26c7cc7be88c78e36c43c167ac6b20eff630169",
+  "source_bulk_offset": 12942,
+  "source_bulk_bytes": 2252092,
+  "source_format": "TSF_BGRA8 / UEDELTA + Oodle",
+  "oodle_dll_relative": "Binaries/DotNET/UnrealBuildTool/runtimes/win-x64/native/oo2core.dll",
+  "oodle_dll_sha256": "6f5d41a7892ea6b2db420f2458dad2f84a63901c9a93ce9497337b16c195f457",
+  "delta_sha256": "70975c564c0cc90a868b4b14810a462abc04a396f286959aced09fdedf937cf6",
+  "bgra8_sha256": "cd7286ea0fd5374282ac76deb74e47be42a0a175991a293468b506c4c5a19ad0",
+  "rgba8_sha256": "ade3613e4ce5a0793de90b59ee5f218a9d65a75015303cfcecdec109ba85fd30",
+  "png_sha256": "edd7b68318909d3bcd34a979168c32b5e79708317eaf99a456190cf960e926d1",
+  "width": 128,
+  "height": 8192,
+  "dimensions": [
+    128,
+    128,
+    64
+  ],
+  "format": "RGBA8_UNORM",
+  "srgb": false,
+  "mips": 1,
+  "vertical_flip": false,
+  "lookup": "Load(int3(path.x & 127, (frame & 63)*128 + (path.y & 127), 0)).rg",
+  "golden_texels": [
+    {
+      "atlas_xy": [
+        0,
+        0
+      ],
+      "rgba8": [
+        230,
+        210,
+        0,
+        255
+      ]
+    },
+    {
+      "atlas_xy": [
+        1,
+        0
+      ],
+      "rgba8": [
+        122,
+        63,
+        0,
+        255
+      ]
+    },
+    {
+      "atlas_xy": [
+        127,
+        0
+      ],
+      "rgba8": [
+        43,
+        56,
+        0,
+        255
+      ]
+    },
+    {
+      "atlas_xy": [
+        0,
+        1
+      ],
+      "rgba8": [
+        115,
+        136,
+        0,
+        255
+      ]
+    },
+    {
+      "atlas_xy": [
+        0,
+        127
+      ],
+      "rgba8": [
+        181,
+        116,
+        0,
+        255
+      ]
+    },
+    {
+      "atlas_xy": [
+        0,
+        128
+      ],
+      "rgba8": [
+        73,
+        148,
+        0,
+        255
+      ]
+    },
+    {
+      "atlas_xy": [
+        0,
+        255
+      ],
+      "rgba8": [
+        15,
+        14,
+        0,
+        255
+      ]
+    },
+    {
+      "atlas_xy": [
+        0,
+        256
+      ],
+      "rgba8": [
+        108,
+        101,
+        0,
+        255
+      ]
+    },
+    {
+      "atlas_xy": [
+        17,
+        2311
+      ],
+      "rgba8": [
+        101,
+        239,
+        0,
+        255
+      ]
+    },
+    {
+      "atlas_xy": [
+        127,
+        8191
+      ],
+      "rgba8": [
+        67,
+        215,
+        0,
+        255
+      ]
+    }
+  ]
+}

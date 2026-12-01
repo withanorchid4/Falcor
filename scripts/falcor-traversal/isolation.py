@@ -48,7 +48,7 @@ disabled_profile=capture();assert snapshot()==baseline and camera_state()==camer
 assert not p.enabled and not p.getStats()['hasOccupancy'] and p.getStats()['traceCount']==0
 rows=[dict(state='without-pass',profile=baseline_profile),dict(state='disabled',profile=disabled_profile)]
 p.enabled=True
-for algorithm in (('amd-brixelizer-native',) if native else ('sdf','sdf-enhanced','dda','hdda','hdda-packed','fast-hdda','roma-snap','roma-nosnap','hwrt','brixelizer')):
+for algorithm in (('amd-brixelizer-native',) if native else ('sdf','sdf-enhanced','dda','hdda','hdda-packed','fast-hdda','roma-snap','roma-nosnap','hwrt')):
     p.algorithm=algorithm;profile=capture()
     assert p.getStats()['status']=='Ready',p.getStats()
     assert snapshot()==baseline and camera_state()==camera,(snapshot(),baseline,camera_state(),camera)
@@ -58,7 +58,7 @@ p.enabled=False;capture();assert snapshot()==baseline and not p.getStats()['hasO
 graph.addPass(createPass('MinimalPathTracer',{'maxBounces':1}),'OriginalPT')
 graph.addEdge('Original.vbuffer','OriginalPT.vbuffer');graph.addEdge('Original.viewW','OriginalPT.viewW');graph.markOutput('OriginalPT.color')
 m.renderFrame();off=texture_hashes(('OriginalPT.color',))['OriginalPT.color']
-p.algorithm='amd-brixelizer-native' if native else 'brixelizer';p.enabled=True
+p.algorithm='amd-brixelizer-native' if native else 'sdf';p.enabled=True
 for _ in range(20):m.renderFrame()
 assert p.getStats()['status']=='Ready',p.getStats()
 graph.updatePass('OriginalPT',{'maxBounces':1});m.renderFrame()

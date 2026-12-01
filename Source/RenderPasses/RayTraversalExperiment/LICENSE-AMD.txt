@@ -1,4 +1,6 @@
-The traversal in Brixelizer.slang (via scripts/brixelizer-benchmark/trace.wgsl) is adapted from the FidelityFX SDK v1.1.4:
+The adapter-derived hierarchy retained in BrickRoma.slang and BuildBrickRomaHierarchy.cs.slang
+(via the retired scripts/brixelizer-benchmark/trace.wgsl adapter), and the native SDK integration,
+originate from the FidelityFX SDK v1.1.4:
 sdk/include/FidelityFX/gpu/brixelizer/ffx_brixelizer_trace_ops.h
 https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v1.1.4
 

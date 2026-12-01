@@ -1,4 +1,4 @@
-// Slang port of scripts/brixelizer-benchmark/trace.wgsl.
+// ROMA Snap16 traversal; retains the adapter-derived 16/4/1 AABB outer hierarchy.
 // Adapted from AMD FidelityFX SDK v1.1.4 FfxBrixelizerTraverseRaw.
 // Copyright (c) 2024 Advanced Micro Devices, Inc. See LICENSE-AMD.txt.
 // Single-volume adapter, not full Brixelizer GI or native AMD field generation.
@@ -7,10 +7,6 @@
 #define M ((B+3u)/4u)
 #define T ((B+15u)/16u)
 #define HI float3(D-1u)
-#define AD uint3(BRIXEL_ATLAS_X,BRIXEL_ATLAS_Y,BRIXEL_ATLAS_Z)
-#define USE_ATLAS (ALGORITHM==10 || ALGORITHM==12 || ALGORITHM==14)
-#define MANUAL_FILTER (ALGORITHM==13 || ALGORITHM==14)
-#define LOCAL_LIMIT (ALGORITHM==12?8u:512u)
 uint flat(uint3 p,uint3 d) {return p.x+d.x*(p.y+d.y*p.z);}
 uint3 unpack3(uint v,uint bits) {return uint3(v,v>>bits,v>>(bits*2u))&uint3((1u<<bits)-1u);}
 // Explicit parallel-axis handling avoids 0*inf for axis-aligned test rays.
@@ -50,24 +46,73 @@ uint choose_snap_view(float3 direction) {
 struct SnapBasis {float4 right;float4 up;float4 forward;};
 StructuredBuffer<SnapBasis> snapBases;
 Texture2D<uint> snapMasks;
-bool snap_query(uint id,uint3 bc,float3 entry,float3 original,uint view,float st,float se,out float result,out uint diagnostic){
-    diagnostic=0;
-    SnapBasis v=snapBases[view];float3 p=entry-float3(bc*7u)-3.5;
+#ifndef SNAP_OPTIMIZATION
+#define SNAP_OPTIMIZATION 0
+#endif
+// Opt-in factors: 1 per-ray context, 2 exit-only clip, 4 full bounds decode,
+// 8 defer view selection until volume segment is nonempty. Zero is reference.
+struct SnapRayContext { SnapBasis basis; float signZ; float3 snapped; float3 inv; float dz; };
+SnapRayContext snap_context(float3 original,uint view) {
+    SnapRayContext c;c.basis=snapBases[view];
+    c.signZ=dot(original,c.basis.forward.xyz)>=0?1.0:-1.0;
+    c.snapped=c.basis.forward.xyz*c.signZ;
+    c.inv=select(1.0/c.snapped,float3(1e30),abs(c.snapped)<float3(1e-20));
+    c.dz=c.signZ/c.basis.forward.w;return c;
+}
+// Same far arithmetic, parallel containment, and reduction as intersect().
+float snap_exit(float3 o,float3 d,float3 inv,float3 lo,float3 hi) {
+    let parallel=abs(d)<float3(1e-20);
+    if(any(parallel&((o<lo)|(o>hi))))return -1e30;
+    let x=(lo-o)*inv;let y=(hi-o)*inv;
+    let far=select(max(x,y),float3(1e30),parallel);
+    return min(far.x,min(far.y,far.z));
+}
+bool snap_query(uint id,uint3 bc,float3 entry,float3 original,uint view,
+#if (SNAP_OPTIMIZATION & 1)
+    SnapRayContext context,
+#endif
+    float st,float se,out float result,out uint diagnostic){
+    diagnostic=0; WC(8);
+#if (SNAP_OPTIMIZATION & 1)
+    SnapBasis v=context.basis;
+#else
+    SnapBasis v=snapBases[view];
+#endif
+    float3 p=entry-float3(bc*7u)-3.5;
     float3 q=float3(dot(p,v.right.xyz)/v.right.w,dot(p,v.up.xyz)/v.up.w,dot(p,v.forward.xyz)/v.forward.w)+3.5;
+#if (SNAP_OPTIMIZATION & 1)
+    float signZ=context.signZ;float3 snapped=context.snapped;float3 inv=context.inv;
+#else
     float signZ=dot(original,v.forward.xyz)>=0?1.0:-1.0;
     float3 snapped=v.forward.xyz*signZ;
     float3 inv=select(1.0/snapped,float3(1e30),abs(snapped)<float3(1e-20));
-    // Both the original-ray hierarchy segment and the actual snap ray must stay inside brick.
+#endif
+    // Both segments remain clipped. Only unused near arithmetic is omitted.
+#if (SNAP_OPTIMIZATION & 2)
+    float2 clip=float2(0,snap_exit(entry,snapped,inv,float3(bc*7u),float3(bc*7u+7u)));
+#else
     float2 clip=intersect(entry,snapped,inv,float3(bc*7u),float3(bc*7u+7u));
-    float span=min(se-st,clip.y);result=st;if(span<0||any(q.xy<0)||any(q.xy>7))return false;
+#endif
+    float span=min(se-st,clip.y);
+    if(clip.y<se-st) WC(10);
+    if(abs(span)<=1e-6) WC(11);
+    if(span<0) WC(12);
+    if(any(q.xy<0)||any(q.xy>7)) WC(13);
+    result=st;if(span<0||any(q.xy<0)||any(q.xy>7))return false;
     uint2 xy=uint2(clamp(floor(q.xy),float2(0),float2(6)));
-    float dz=signZ/v.forward.w;float zEnd=q.z+dz*span;
+#if (SNAP_OPTIMIZATION & 1)
+    float dz=context.dz;
+#else
+    float dz=signZ/v.forward.w;
+#endif
+    float zEnd=q.z+dz*span;
     int low=max(0,int(floor(min(q.z,zEnd))));int high=min(6,int(floor(max(q.z,zEnd))));
-    if(low>high)return false;
+    if(low>high){WC(14);return false;}
     uint tile=id*16u+view;uint tiles=SNAP_ATLAS_WIDTH/8u;
+    WC(9);
     uint bits=snapMasks.Load(int3(uint2(tile%tiles,tile/tiles)*8u+xy,0));
     bits&=((127u<<uint(low))& (127u>>uint(6-high)));
-    if(bits==0)return false;
+    if(bits==0){WC(15);return false;}
     int z=signZ>0?firstbitlow(bits):firstbithigh(bits);
     float delta=max(0.0,((signZ>0?float(z):float(z+1))-q.z)/dz);
     result=st+delta;
@@ -77,18 +122,29 @@ bool snap_query(uint id,uint3 bc,float3 entry,float3 original,uint view,float st
     if(abs(referenceDelta-delta)>1e-4)diagnostic|=4u;
     if(result<st||result>se||delta>clip.y)diagnostic|=8u;
 #endif
+    if(delta<=span && result>=st && result<=se) WC(16); else WC(17);
     return delta<=span && result>=st && result<=se;
 }
 float4 traverse(float3 origin,float3 dir) {
+#if !(SNAP_OPTIMIZATION & 8)
     uint chosen=choose_snap_view(dir);
+#endif
     let inv=select(1.0/dir,float3(1e30),abs(dir)<float3(1e-20));
     let o=(origin-LO)/CELL;let interval=intersect(o,dir,inv,float3(0),HI);
-    var t=max(0.0,interval.x);let end=interval.y;
+    var t=max(secondaryTMin/CELL,interval.x);let end=min(interval.y,secondaryTMax/CELL);
+#if (SNAP_OPTIMIZATION & 8)
+    if(t>=end)return float4(t*CELL,0,0,0);
+    uint chosen=choose_snap_view(dir);
+#endif
+#if (SNAP_OPTIMIZATION & 1)
+    SnapRayContext context=snap_context(dir,chosen);
+#endif
     var steps=0u;var visits=0u;var hit=0.0;var flags=0u;
     // Budgets are explicit. AMD's 32 outer iterations are unsuitable for a whole scene.
     while(true) {
         if(t>=end||hit>0.0) {break;}
         visits++;if(visits>4096u) {flags|=2u;break;}
+        WC(1); WC(4);
         let tc=coord(o+dir*t,dir,112.0,T);
         let te=min(end,exit_t(o,dir,inv,tc,112.0));
         let tb=brixTop[flat(tc,T)];let ti=intersect(o,dir,inv,tb.lo.xyz,tb.hi.xyz);
@@ -97,26 +153,41 @@ float4 traverse(float3 origin,float3 dir) {
         while(true) {
             if(t>=te||hit>0.0) {break;}
             visits++;if(visits>4096u) {flags|=2u;break;}
+            WC(2);
             let mc=coord(o+dir*t,dir,28.0,M);let me=min(te,exit_t(o,dir,inv,mc,28.0));
             let v=brixMiddle[flat(mc,M)];
             if(v==0xffffffffu) {t=me+0.0002;continue;}
             let ml=float3(mc*28u)+float3(unpack3(v,5u))*(28.0/32.0);
             let mh=float3(mc*28u)+float3(unpack3(v>>15u,5u)+1u)*(28.0/32.0);
+            WC(5);
             let mi=intersect(o,dir,inv,ml,mh);
             if(mi.x>me||mi.y<t||mi.x>mi.y) {t=me+0.0002;continue;}
             t=max(t,mi.x);
             while(true) {
                 if(t>=me||hit>0.0) {break;}
                 visits++;if(visits>4096u) {flags|=2u;break;}
+                WC(3);
                 let bc=coord(o+dir*t,dir,7.0,B);let be=min(me,exit_t(o,dir,inv,bc,7.0));
                 let b=brixBricks[flat(bc,B)];
                 if(b.x!=0xffffffffu) {
+                    WC(7); WC(6);
+#if (SNAP_OPTIMIZATION & 4)
+                    // compact() writes full [0,7] bounds for every active Snap brick.
+                    // Keep the complete intersection and its original arithmetic order.
+                    let bl=float3(bc*7u)+float3(0);
+                    let bh=float3(bc*7u)+float3(7);
+#else
                     let bl=float3(bc*7u)+float3(unpack3(b.y,3u));
                     let bh=float3(bc*7u)+float3(unpack3(b.y>>9u,3u));
+#endif
                     let bi=intersect(o,dir,inv,bl,bh);var st=max(t,bi.x);let se=min(be,bi.y);
                     if(st<=se) {
                         float localHit; uint diagnostic; steps++;
-                        if(snap_query(b.x,bc,o+dir*st,dir,chosen,st,se,localHit,diagnostic)){hit=1.0;t=localHit;}
+                        if(snap_query(b.x,bc,o+dir*st,dir,chosen,
+#if (SNAP_OPTIMIZATION & 1)
+                            context,
+#endif
+                            st,se,localHit,diagnostic)){hit=1.0;t=localHit;}
                         flags|=diagnostic;
 
                     }

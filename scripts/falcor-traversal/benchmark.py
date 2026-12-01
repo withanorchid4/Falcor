@@ -21,7 +21,7 @@ algorithms=[('sdf','sdf',1),('sdf-1.1','sdf-enhanced',1.1),('sdf-1.2','sdf-enhan
     ('sdf-1.4','sdf-enhanced',1.4),('sdf-1.6','sdf-enhanced',1.6),('dda','dda',1),
     ('hdda','hdda',1),('hdda-packed','hdda-packed',1),('fast-hdda','fast-hdda',1),
     ('roma-snap','roma-snap',1),('roma-nosnap','roma-nosnap',1),('hwrt','hwrt',1),
-    ('brixelizer','brixelizer',1),('brixelizer-dense','brixelizer-dense',1),('brixelizer-atlas-8','brixelizer-atlas-8',1)]
+    ('gvdb-source','gvdb-source',1)]
 if config.get('onlyAlgorithms'):algorithms=[a for a in algorithms if a[0] in config['onlyAlgorithms']]
 suite=[]
 def render_ready(p):
@@ -50,7 +50,7 @@ for scene in scenes:
         generation=[]
         for iteration in range(config.get('buildWarmup',0)+config.get('buildFrames',1)):
             p.rebuild();record={};build_start=time.perf_counter()
-            for algorithm in ('sdf','hdda','hdda-packed','roma-snap','brixelizer'):
+            for algorithm in ('sdf','hdda','hdda-packed','roma-snap'):
                 p.algorithm=algorithm;stats=render_ready(p)
                 if algorithm=='sdf':record.update(voxelizationMs=stats['voxelizationMs'],jfaAndEncodingMs=stats['jfaAndEncodingMs'])
                 else:record[algorithm+'BuildMs']=stats['structureMs']
@@ -71,8 +71,6 @@ for scene in scenes:
                 if iteration>=warmup:samples[name].append(dict(traceMs=stats['traceMs'],visualizeMs=stats['visualizeMs'],steadyPassMs=stats['steadyPassMs'],hostFrameWallMs=wall))
         for name,algorithm,omega in algorithms:
             p.algorithm=algorithm;p.setOmega(omega);m.renderFrame();p.saveResults(str(folder/(name+'.bin')))
-        for manual in ('brixelizer-dense-manual','brixelizer-atlas-manual'):
-            p.algorithm=manual;render_ready(p);p.saveResults(str(folder/(manual+'.bin')))
         p.algorithm='dda-absolute';render_ready(p);p.saveResults(str(folder/'dda-absolute.bin'))
         case=dict(scene=scene,cell=cell,resolution=[width,height],camera=camera,warmup=warmup,frames=frames,
             buildWarmup=config.get('buildWarmup',0),buildFrames=config.get('buildFrames',1),generation=generation,

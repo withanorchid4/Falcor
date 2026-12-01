@@ -8,5 +8,5 @@ source=(ROOT/'scripts/falcor-traversal'/file).read_text()
 for old in ('build/falcor-traversal/native-integration-results','build/falcor-traversal/native-integration-isolation','build/falcor-traversal/isolation','build/falcor-traversal/qa'):
     source=source.replace(old,'build/falcor-traversal/brick-roma-snap16-1126/regression/'+case)
 if case=='snap-isolation':
-    source=source.replace("(('amd-brixelizer-native',) if native else ('sdf','sdf-enhanced','dda','hdda','hdda-packed','fast-hdda','roma-snap','roma-nosnap','hwrt','brixelizer'))","('aabb-roma-brick-snap16',)")
+    source=source.replace("(('amd-brixelizer-native',) if native else ('sdf','sdf-enhanced','dda','hdda','hdda-packed','fast-hdda','roma-snap','roma-nosnap','hwrt'))","('aabb-roma-brick-snap16',)")
 exec(compile(source,str(ROOT/'scripts/falcor-traversal'/file),'exec'))

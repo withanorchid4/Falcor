@@ -29,7 +29,7 @@ m.frameCapture.outputDir=str(out);m.frameCapture.baseFilename=f'native-{w}x{h}';
 (out/f'native-{w}x{h}.json').write_text(json.dumps({'camera':camera,'samples':samples},indent=2))
 if os.environ.get('NATIVE_COMPARE')=='1':
     comparisons={}
-    for algorithm in ('hwrt','sdf','brixelizer'):
+    for algorithm in ('hwrt','sdf'):
         p.algorithm=algorithm
         for _ in range(30):
             m.renderFrame();s=p.getStats();assert p.enabled,s

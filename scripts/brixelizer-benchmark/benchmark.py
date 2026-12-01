@@ -1,4 +1,7 @@
 """Isolated Brixelizer-inspired traversal experiment; never changes existing tracers."""
+# Archived source only: the retired adapter must not be run or imported.
+raise RuntimeError('Legacy Brixelizer adapter retired on 2026-12-01; use amd-brixelizer-native or aabb-roma-brick-snap16 in Falcor')
+
 import argparse
 import json
 from pathlib import Path

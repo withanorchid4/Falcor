@@ -12,8 +12,8 @@ from falcor import RenderGraph, createPass, float3
 ROOT = Path(__file__).resolve().parents[2]
 BASE = [('sdf', 'sdf', 1)] + [(f'sdf-{w}', 'sdf-enhanced', w) for w in (1.1, 1.2, 1.4, 1.6)] + [
     (a, a, 1) for a in ('dda', 'dda-absolute', 'hdda', 'hdda-packed-legacy', 'hdda-packed',
-    'fast-hdda', 'fast-hdda-vvgi', 'roma-snap', 'roma-nosnap', 'hwrt', 'brixelizer',
-    'brixelizer-dense', 'brixelizer-atlas-8', 'brixelizer-dense-manual', 'brixelizer-atlas-manual')]
+    'fast-hdda', 'fast-hdda-vvgi', 'roma-snap', 'roma-nosnap', 'hwrt',
+    'gvdb-source')]
 config = json.loads(Path(os.environ['FULL_COMPARE_CONFIG']).read_text(encoding='utf-8'))
 out = Path(config['output']); out.mkdir(parents=True, exist_ok=True)
 scene, cell, group = config['scene'], config['cell'], config['group']

@@ -17,7 +17,7 @@
 
 输出均是独立资源：
 
-- `result`：RGBA32Float，分别为世界距离、访问次数、命中标记、诊断位。bit0表示SDF回退，或Brixelizer诊断版达到块内步数限制；bit1表示遍历预算耗尽。ROMA访问次数单位是读取的32-bit word；Brixelizer记录SDF采样次数；HWRT不提供内部步数，返回0。
+- `result`：RGBA32Float，分别为世界距离、访问次数、命中标记、诊断位。bit0表示SDF回退；bit1表示遍历预算耗尽。ROMA访问次数单位是读取的32-bit word；原生AMD记录混合iter_count（不是纯SDF采样次数）；HWRT不提供内部步数，返回0。
 - `color`：深度或访问次数可视化，RGBA8Unorm；预算耗尽显示红色。
 
 关闭时`execute()`直接返回，没有构建、追踪、可视化或GPU计时调用，并释放内部缓存。默认脚本不连接原图；若手动把实验加入已有图，只有标记/消费实验输出时才会执行。图自身可能分配输出纹理；关闭/构建期间的实验输出不代表有效结果，查看UI状态是否`Ready`。启用后会增加GPU耗时与显存占用，无法保证帧率不变。
@@ -40,10 +40,8 @@
 | `fast-hdda-vvgi` | 参考用户提供的VVGI源码适配：1/4/16/64、占用地址缓存、下降不重建位置；复用packed布局，保留无epsilon的整数边界规则，不是源tMax/epsilon流程的逐字复刻 |
 | `roma-snap` / `roma-nosnap` | 全场景多方向位图，开启/关闭方向吸附 |
 | `hwrt` | Falcor场景AS上的硬件inline RayQuery，三角形强制不透明 |
-| `brixelizer` | 16/4/1砖块AABB树跳空，稀疏R8 atlas内SDF marching |
-| `brixelizer-dense` | 同一AABB树，读取密集场，诊断层级成本 |
-| `brixelizer-atlas-8` | 块内最多8步的有损诊断，不作正式结果 |
-| `brixelizer-dense-manual` / `brixelizer-atlas-manual` | 相同全局权重的手工三线性控制组，不参与正式计时 |
+| `amd-brixelizer-native` | 官方SDK建场、更新及原样FfxBrixelizerTraverseRaw；诊断/oracle另行选择，不改变正式baseline |
+| `gvdb-source` | 独立GVDB源码适配，见上方正确性边界 |
 | `dda-absolute` | 不累加边界时间的DDA正确性控制组 |
 | `aabb-roma-brick-snap16` | 独立直接几何建场、单体积16/4/1 AABB、brick-local 16向7³占用，R8Uint 8×8 tile；混合Snap近似 |
 
@@ -57,9 +55,7 @@ Python中可通过`graph.getPass("Experiment")`取得实例，设置`enabled`、
 
 首次启用、改变格子或场景几何后，才在GPU上读取实例顶点/变换、执行保守triangle-box SAT体素化。SDF、层级和ROMA均按所选算法延迟构建。未经过CPU重新加载glTF/FBX，不读回几何来建场。ROMA仍是全场景版本，未实现空间分块。
 
-Brixelizer复用独立实验的单层追踪适配：每8³样本砖块覆盖7³格子间隔，砖块AABB为18 bit、中层AABB为30 bit，顶层为float边界；正式版限制每射线512次SDF采样、4096次层级访问。GPU分类压缩后回读一个活动砖块计数，用来分配2的幂尺寸atlas，再通过R8 UAV直接拷贝样本。此适配仍先生成完整密集SDF，不是AMD原生稀疏生成；当前配对测试也保留密集场缓存。每次构建额外抽查8192个atlas字节，检查不计入构建/追踪GPU时间戳。计数回读另见`brixelizerCounterReadbackMs`，CPU分配、编译和验证也不在GPU建场时间内。`brixelizerBytes`只计atlas＋AABB树，不能当作进程总显存。
-
-这不是完整Brixelizer GI：未接入原版级联、距离编码、动态更新、GI着色或次级射线调度。上游许可见插件目录`LICENSE-AMD.txt`。
+旧五个 Brixelizer adapter 模式已于2026-12-01移除；shader ID 10..14 保持空洞，避免其余算法错分派。Snap16 使用独立 `BuildBrickRomaHierarchy.cs.slang` 建层。`brixelizerBuildMs/Bytes/ActiveBricks` 仅作为 Snap16 既有统计键兼容保留（不代表旧 adapter 存在）；旧 atlas 验证和计数回读键已删除。
 
 源网格完整覆盖Falcor场景包围盒，每侧默认3格。占用为1 bit/体素；SDF临时种子采用双分块ping-pong。ROMA最多三个2GiB缓冲，方向表与独立实验PCG64(seed=2023)默认方向一致。大分配同时检查实验上限和D3D12实时显存预算；预算不足时记录错误并关闭实验，避免继续分配。
 
@@ -69,7 +65,7 @@ Brixelizer复用独立实验的单层追踪适配：每8³样本砖块覆盖7³�
 
 ## 官方原生建场独立路径（新增）
 
-`amd-brixelizer-native` 与旧 `brixelizer` 完全不同：独立 `NativeBrixelizer` 组件直接调用 SDK DX12 backend、`ffxBrixelizerContextCreate/BakeUpdate/Update`，查询直接 include 官方 `ffx_brixelizer_trace_ops.h` / `FfxBrixelizerTraverseRaw`。不使用旧 buildBase/JFA/custom atlas。SDK 核心无需 patch，许可保留于 SDK 和本目录引用的 `LICENSE-AMD.txt`。默认仍关闭，旧算法保留。
+`amd-brixelizer-native` 与旧 `brixelizer` 完全不同：独立 `NativeBrixelizer` 组件直接调用 SDK DX12 backend、`ffxBrixelizerContextCreate/BakeUpdate/Update`，查询直接 include 官方 `ffx_brixelizer_trace_ops.h` / `FfxBrixelizerTraverseRaw`。不使用旧 buildBase/JFA/custom atlas。SDK 核心无需 patch，许可保留于 SDK 和本目录引用的 `LICENSE-AMD.txt`。默认仍关闭；旧五个 adapter 已删除，其他非 Brixelizer 算法全部保留。
 
 ```powershell
 # 可选：全新 SDK 目录 bootstrap（不修改独立 sample）
@@ -77,7 +73,7 @@ Brixelizer复用独立实验的单层追踪适配：每8³样本砖块覆盖7³�
 python -I scripts/falcor-traversal/build_plugin.py --reference-root C:/workspace/1116GitFalcor/Falcor --output C:/workspace/1124RayTracing/build/falcor-traversal/native-integration-dev --native-sdk C:/workspace/1124RayTracing/build/amd-native/FidelityFX-SDK
 # 小分辨率 + DX12 debug layer
 ./build/falcor-traversal/native-integration-dev/runtime/Mogwai.exe --headless --enable-debug-layer --script C:/workspace/1124RayTracing/scripts/falcor-traversal/native_integration.py
-# 120 帧 native 预热、100 帧正式；旧算法各20/100独立查询
+# 120 帧 native 预热、100 帧正式；非Brixelizer对照各20/100独立查询
 $env:NATIVE_RESOLUTION='1920,1080'; $env:NATIVE_COMPARE='1'
 ./build/falcor-traversal/native-integration-dev/runtime/Mogwai.exe --headless --script C:/workspace/1124RayTracing/scripts/falcor-traversal/native_integration.py
 # 动态刚体 / 旧位置清理 / 重建 / HWRT切换 / 禁用重启
@@ -100,13 +96,13 @@ native 参数：`cellSize=.2` 对应最细 brick 世界尺寸1.4（8样本覆盖
 
 原射线遍历AABB树，每ray只选一次方向；进入brick时固定投影xy，局部沿±forward，从firstbit求近似深度。局部行程同时裁切原射线当前合法段以及实际snap射线出brick时间，返回t=原入口t+snap行程，再乘cellSize。它不是原射线精确交点。每个可查询brick最多一次mask Load，额外有basis查表和AABB读取；无反汇编不宣称硬件仅一条指令。result.y是候选mask查询数（裁切为空时可能未真正Load，故为读取次数上界）。`snapValidation=True`额外逐7cell验证firstbit与合法深度，flags bit2/3表示验证异常，仅QA使用。
 
-```powershell
-python -I scripts/falcor-traversal/run_brick_roma.py --scenes sponza emerald-square --cells .2 .4
-./.venv-sdf/Scripts/python.exe -I scripts/falcor-traversal/analyze_brick_roma.py
-./build/falcor-traversal/brick-roma-snap16-1126/runtime/Mogwai.exe --headless --enable-debug-layer --script C:/workspace/1124RayTracing/scripts/falcor-traversal/brick_roma_qa.py
-```
+当前运行入口见下文“当前全方案入口与历史分析”，必须使用新的独立输出目录；不是与1126分析器配套运行。第二项优化的已有证据与适用范围见根目录 `AGENTS.md` 第2项导航，本次清理没有重新执行GPU验证。
 
-runner使用独立进程隔离驻留资源、seed20261126随机**模式顺序**，并非逐帧随机交替；普通20/native120预热后100样本。输出仅在`build/falcor-traversal/brick-roma-snap16-1126`，未覆盖旧结果。详见本轮中文实验报告。
+### 1126历史归档（不是当前运行命令）
+
+`run_brick_roma.py` 与其 Mogwai 子入口 `brick_roma_snap16.py` 固定写入 `build/falcor-traversal/brick-roma-snap16-1126`，再次运行会覆盖旧结果，并可能留下历史 `brixelizer.json` 混入分析；两者现已在导入/文件写入/GPU初始化前禁用，勿执行。历史命令记录保留在对应实验报告中，不再作为当前推荐。
+
+`analyze_brick_roma.py` 仅供1126原始归档的离线分析，会读取其中历史旧模式JSON，不是当前结果分析器；不要向该固定目录加入新结果，也不要用它归纳当前模式集合。旧报告、原始数据均保留。1126历史测量采用独立进程、seed20261126随机模式顺序（非逐帧交替）、普通20/native120预热后100样本；这不是本次清理后的重新验证。
 
 ## VVGI参考FastHDDA对照（1127）
 
@@ -130,21 +126,16 @@ runner使用独立进程隔离驻留资源、seed20261126随机**模式顺序**�
 .\build\falcor-traversal\runtime\Mogwai.exe --headless --script C:/workspace/1124RayTracing/scripts/falcor-traversal/isolation.py
 # 非整除分辨率、64方向ROMA、完整层级、any-hit、相机移动、预算保护。
 .\build\falcor-traversal\runtime\Mogwai.exe --headless --script C:/workspace/1124RayTracing/scripts/falcor-traversal/qa.py
-# 需要旧ROMA对照数据和原始.npy；生成汇总及像素差异统计。
-.\.venv-sdf\Scripts\python.exe scripts/falcor-traversal/analyze.py
 ```
 
 `benchmark.py`由Mogwai执行，配置文件通过环境变量`TRAVERSAL_EXPERIMENT_CONFIG`传入。没有配置时只跑Sponza 0.4档。源生成没有构建预热，3个独立进程样本与旧wgpu的3次预热/3次构建不完全同条件；追踪保持20/100轮。生成阶段现在还包含GPU实例顶点读取与坐标变换，旧实现这些步骤在CPU计时之外完成，应分阶段解释差异。
 
-`saveResults()`只在有效启用后允许调用，保存紧密排列的float32 H×W×4原始数组。当前15种配置的计时、构建样本和控制组输出默认保存在`build/falcor-traversal/brixelizer-integrated/`。之前12种配置的原始数据保留在`build/falcor-traversal/final-trace/`，供逐像素回归对照。汇总默认写入`实验报告/数据/Falcor_Brixelizer追踪对比.json`，保留原有报告和归档JSON。
+`saveResults()`只在有效启用后允许调用，保存紧密排列的float32 H×W×4原始数组。历史15种配置的计时、构建样本和控制组输出曾保存在`build/falcor-traversal/brixelizer-integrated/`。之前12种配置的原始数据保留在`build/falcor-traversal/final-trace/`，供逐像素回归对照。汇总默认写入`实验报告/数据/Falcor_Brixelizer追踪对比.json`，保留原有报告和归档JSON。
 
 测量结果与差异解释见[接入实验报告](../../实验报告/1125.Falcor追踪实验Pass接入报告.md)。像素对照仅在双方均命中时比较深度；未命中返回的退出时间不参与命中距离比较。
 
-包含Brixelizer的全方案重测与数据汇总：
+## 当前全方案入口与历史分析
 
-```powershell
-.\.venv-sdf\Scripts\python.exe scripts/falcor-traversal/run_benchmarks.py --output build/falcor-traversal/brixelizer-integrated
-.\.venv-sdf\Scripts\python.exe scripts/falcor-traversal/analyze.py --input build/falcor-traversal/brixelizer-integrated --output 实验报告/数据/Falcor_Brixelizer追踪对比.json
-```
+`run_full_compare.py --output <新目录>` 使用当前算法（包括 gvdb-source），不运行旧五个 adapter；native/Snap16 独立进程，需先协调 GPU 使用。当前尚未运行清理后的 GPU QA。
 
-结果见[Brixelizer接入对比报告](../../实验报告/1125.Falcor_Brixelizer接入对比报告.md)。旧独立版的实现和数据保持原样，见[独立Brixelizer实验](../brixelizer-benchmark/README.md)。
+`analyze.py` 和 `analyze_full_compare.py` 是旧报告的离线分析器，引用旧名称不代表当前注册；后者包含固定1130历史模板与旧模式比较，只能分析对应历史归档，不能分析当前模式集合。不要用它覆盖历史报告。原始报告/数据/补丁保持原样。旧 WGPU [目录](../brixelizer-benchmark/README.md) 已禁用，仅来源归档。

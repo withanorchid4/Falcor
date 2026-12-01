@@ -14,27 +14,25 @@
 
 namespace
 {
-const char* kAlgorithms[] = {
-    "sdf",
-    "sdf-enhanced",
-    "dda",
-    "hdda",
-    "hdda-packed",
-    "fast-hdda",
-    "roma-snap",
-    "roma-nosnap",
-    "hwrt",
-    "dda-absolute",
-    "brixelizer",
-    "brixelizer-dense",
-    "brixelizer-atlas-8",
-    "brixelizer-dense-manual",
-    "brixelizer-atlas-manual",
-    "amd-brixelizer-native",
-    "aabb-roma-brick-snap16",
-    "fast-hdda-vvgi",
-    "hdda-packed-legacy",
-    "gvdb-source"
+// Stable shader IDs: retired adapter IDs 10..14 must never be reassigned.
+struct Algorithm { uint32_t id; const char* name; };
+const Algorithm kAlgorithms[] = {
+    {0, "sdf"},
+    {1, "sdf-enhanced"},
+    {2, "dda"},
+    {3, "hdda"},
+    {4, "hdda-packed"},
+    {5, "fast-hdda"},
+    {6, "roma-snap"},
+    {7, "roma-nosnap"},
+    {8, "hwrt"},
+    {9, "dda-absolute"},
+    {15, "amd-brixelizer-native"},
+    {16, "aabb-roma-brick-snap16"},
+    {17, "fast-hdda-vvgi"},
+    {18, "hdda-packed-legacy"},
+    {19, "gvdb-source"},
+
 };
 uint64_t volume(uint3 d)
 {
@@ -72,6 +70,12 @@ extern "C" FALCOR_API_EXPORT void registerPlugin(PluginRegistry& registry)
             p.def("rebuild", &RayTraversalExperiment::rebuild);
             p.def("getStats", [](const RayTraversalExperiment& self) { return self.getStatistics().toPython(); });
             p.def("saveResults", &RayTraversalExperiment::saveResults);
+            p.def_property("snapOptimization", &RayTraversalExperiment::getSnapOptimization, &RayTraversalExperiment::setSnapOptimization);
+            p.def_property("workloadDiagnostic", &RayTraversalExperiment::getWorkloadDiagnostic, &RayTraversalExperiment::setWorkloadDiagnostic);
+            p.def("saveWorkload", &RayTraversalExperiment::saveWorkload);
+            p.def("generateSecondaryFixture", &RayTraversalExperiment::generateSecondaryFixture);
+            p.def("loadSecondaryRays", &RayTraversalExperiment::loadSecondaryRays);
+            p.def_property("workloadDiffuse", &RayTraversalExperiment::getWorkloadDiffuse, &RayTraversalExperiment::setWorkloadDiffuse);
             p.def("runGVDBQA", &RayTraversalExperiment::runGVDBQA);
             p.def("runGVDBSourceQA", &RayTraversalExperiment::runGVDBSourceQA);
             p.def("runGodotQA", &RayTraversalExperiment::runGodotQA);
@@ -113,6 +117,8 @@ RayTraversalExperiment::RayTraversalExperiment(ref<Device> d, const Properties& 
         else if (key == "nativeSolveEpsilon") mNativeConfig.solveEpsilon = value;
 #endif
         else if (key == "snapValidation") mSnapValidation = value;
+        else if (key == "snapOptimization") setSnapOptimization(value);
+        else if (key == "skipVisualization") mSkipVisualization = value;
         else if (key == "memoryLimitMiB")
             mMemoryLimitMiB = value;
         else
@@ -135,6 +141,8 @@ Properties RayTraversalExperiment::getProperties() const
     p["packedFullLevels"] = mPackedFull;
     p["anyHit"] = mAnyHit;
     p["synchronousTiming"] = mTiming;
+    p["snapOptimization"] = mSnapOptimization;
+    p["skipVisualization"] = mSkipVisualization;
 #if FALCOR_NATIVE_BRIXELIZER
     p["nativeCascades"] = mNativeConfig.cascades;
     p["nativeStartCascade"] = mNativeConfig.startCascade;
@@ -176,13 +184,16 @@ void RayTraversalExperiment::setEnabled(bool value)
 }
 std::string RayTraversalExperiment::getAlgorithm() const
 {
-    return kAlgorithms[mAlgorithm];
+    for (const auto& algorithm : kAlgorithms)
+        if (algorithm.id == mAlgorithm) return algorithm.name;
+    FALCOR_THROW("Invalid traversal algorithm ID {}", mAlgorithm);
 }
 void RayTraversalExperiment::setAlgorithm(const std::string& s)
 {
-    for (uint32_t i = 0; i < std::size(kAlgorithms); i++)
-        if (s == kAlgorithms[i])
+    for (const auto& algorithm : kAlgorithms)
+        if (s == algorithm.name)
         {
+            const uint32_t i = algorithm.id;
             if (mAlgorithm != i)
             {
                 if (mAlgorithm == 15 || mAlgorithm == 16 || i == 15 || i == 16) releaseData();
@@ -208,8 +219,37 @@ void RayTraversalExperiment::setOmega(float v)
     mOmega = v;
     mpTrace = nullptr;
 }
+void RayTraversalExperiment::clearWorkloadBindings(bool clearCounters, bool clearRays)
+{
+    mWorkloadCaptureValid=false;mWorkloadCaptureElements=0;
+    mpTrace=nullptr;mTracePrograms.clear();
+#if FALCOR_NATIVE_BRIXELIZER
+    if(mpNative) mpNative->clearDiagnosticBindings();
+#endif
+    if(clearCounters) mpWorkload=nullptr;
+    if(clearRays) { mExternalSecondary=false;mPrograms.erase("workload-rays");mpWorkloadRays=nullptr; }
+}
+void RayTraversalExperiment::setSnapOptimization(uint32_t v)
+{
+    FALCOR_CHECK(v <= 15, "snapOptimization must be a 4-bit mask");
+    if(v == mSnapOptimization) return;
+    mSnapOptimization = v;
+    mpTrace = nullptr;
+    mWorkloadCaptureValid = false;
+}
+void RayTraversalExperiment::setWorkloadDiagnostic(bool v)
+{
+    if(v==mWorkloadDiagnostic)return;
+    mWorkloadDiagnostic=v;clearWorkloadBindings(!v,!mWorkloadDiffuse);
+}
+void RayTraversalExperiment::setWorkloadDiffuse(bool v)
+{
+    if(v==mWorkloadDiffuse)return;
+    mWorkloadDiffuse=v;clearWorkloadBindings(!mWorkloadDiagnostic,!v);
+}
 void RayTraversalExperiment::releaseData()
 {
+    clearWorkloadBindings(true,true);
 #if FALCOR_NATIVE_BRIXELIZER
     mpNative.reset();
 #endif
@@ -233,16 +273,12 @@ void RayTraversalExperiment::releaseData()
     mpGodotRegions = nullptr;
     mGodotMs = 0;
     mpViews = nullptr;
-    mpBrixAtlas = nullptr;
     mpBrixBricks = nullptr;
     mpBrixMiddle = nullptr;
     mpBrixTop = nullptr;
     mBrixBytes = 0;
     mBrixActive = 0;
-    mBrixChecked = 0;
     mBrixMs = 0;
-    mBrixCounterReadbackMs = 0;
-    mBrixAtlasDims = uint3(8);
     mpField = nullptr;
     mpSampler = nullptr;
     for (auto& b : mpRoma)
@@ -351,7 +387,7 @@ void RayTraversalExperiment::bindGrid(const ShaderVar& v, uint2 dim)
     bufferIfPresent(v, "snapBases", mpSnapBases);
     auto f = v.findMember("field");
     if (f.isValid())
-        f = (mAlgorithm == 10 || mAlgorithm == 12 || mAlgorithm == 14) ? mpBrixAtlas : mpField;
+        f = mpField;
     auto sampler = v.findMember("field_sampler");
     if (sampler.isValid())
         sampler = mpSampler;
@@ -760,95 +796,6 @@ void RayTraversalExperiment::buildROMA(RenderContext* c)
         measure(c, [&]() { p->execute(c, uint3(std::min(groups, 65535u) * 256, (groups + 65534) / 65535, uint32_t(records.size()))); });
     mRomaMs = mStructureMs;
 }
-void RayTraversalExperiment::buildBrixelizer(RenderContext* c)
-{
-    if (mpBrixAtlas)
-        return;
-    const uint3 bd = (mDims + uint3(5)) / 7u, md = divided(bd, 4), td = divided(bd, 16);
-    const uint64_t treeBytes = volume(bd) * 8 + volume(md) * 4 + volume(td) * 32;
-    checkAllocation(treeBytes, "Brixelizer AABB tree");
-    mpBrixBricks = mpDevice->createStructuredBuffer(8, uint32_t(volume(bd)));
-    mpBrixMiddle = mpDevice->createStructuredBuffer(4, uint32_t(volume(md)));
-    mpBrixTop = mpDevice->createStructuredBuffer(32, uint32_t(volume(td)));
-    auto counter = mpDevice->createStructuredBuffer(4, 2);
-    auto classify = program("BuildBrixelizer.cs.slang", "classify");
-    auto setup = [&](const ref<ComputePass>& pass)
-    {
-        auto v = pass->getRootVar();
-        v["BrixBuildCB"]["gDims"] = mDims;
-        v["BrixBuildCB"]["gAtlasTiles"] = mBrixAtlasDims / 8u;
-        bufferIfPresent(v, "bricks", mpBrixBricks);
-        bufferIfPresent(v, "middle", mpBrixMiddle);
-        bufferIfPresent(v, "top", mpBrixTop);
-        bufferIfPresent(v, "counter", counter);
-        auto f = v.findMember("field");
-        if (f.isValid())
-            f = mpField;
-        auto a = v.findMember("atlas");
-        if (a.isValid())
-            a = mpBrixAtlas;
-    };
-    setup(classify);
-    mBrixMs = measure(
-        c,
-        [&]()
-        {
-            c->clearUAV(counter->getUAV().get(), uint4(0));
-            classify->execute(c, bd * 4u);
-        }
-    );
-    auto start = std::chrono::steady_clock::now();
-    mBrixActive = counter->getElement<uint32_t>(0);
-    mBrixCounterReadbackMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-    auto power2 = [](double x)
-    {
-        uint32_t n = 1;
-        while (n < uint32_t(std::max(1., std::ceil(x))))
-            n *= 2;
-        return n;
-    };
-    uint32_t ax = std::max(32u, power2(std::cbrt(double(std::max(1u, mBrixActive)))));
-    uint32_t ay = power2(std::sqrt(double(std::max(1u, mBrixActive)) / ax));
-    uint32_t az = power2(double(std::max(1u, mBrixActive)) / (uint64_t(ax) * ay));
-    mBrixAtlasDims = uint3(ax, ay, az) * 8u;
-    FALCOR_CHECK(all(mBrixAtlasDims <= uint3(2048)), "Brixelizer atlas exceeds 3D texture limit");
-    mBrixBytes = treeBytes + volume(mBrixAtlasDims);
-    FALCOR_CHECK(mBrixBytes < mMemoryLimitMiB * 1024ull * 1024, "Brixelizer exceeds memoryLimitMiB");
-    checkAllocation(volume(mBrixAtlasDims), "Brixelizer R8 atlas");
-    mpBrixAtlas = mpDevice->createTexture3D(
-        mBrixAtlasDims.x,
-        mBrixAtlasDims.y,
-        mBrixAtlasDims.z,
-        ResourceFormat::R8Unorm,
-        1,
-        nullptr,
-        ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess
-    );
-    auto middle = program("BuildBrixelizer.cs.slang", "build_middle"), top = program("BuildBrixelizer.cs.slang", "build_top"),
-         fill = program("BuildBrixelizer.cs.slang", "fill_atlas");
-    for (auto pass : {middle, top, fill})
-        setup(pass);
-    mBrixMs += measure(
-        c,
-        [&]()
-        {
-            middle->execute(c, md);
-            top->execute(c, td);
-            fill->execute(c, bd * 4u);
-        }
-    );
-    if (mBrixActive)
-    {
-        auto verify = program("BuildBrixelizer.cs.slang", "verify_atlas");
-        setup(verify);
-        c->clearUAV(counter->getUAV().get(), uint4(0));
-        verify->execute(c, uint3(8192, 1, 1));
-        auto counts = counter->getElements<uint32_t>();
-        mBrixChecked = counts[1];
-        FALCOR_CHECK(counts[0] == 0 && mBrixChecked == 8192, "Brixelizer atlas byte validation failed: {} / {}", counts[0], mBrixChecked);
-    }
-}
-
 void RayTraversalExperiment::buildBrickRoma(RenderContext* c)
 {
     releaseData(); mpDevice->wait(); mpDevice->wait();
@@ -889,8 +836,8 @@ void RayTraversalExperiment::buildBrickRoma(RenderContext* c)
     checkAllocation(mSnapMetadata+mSnapScratch+mSnapPayload,"Snap atlas and peak build");
     mpSnapMasks=mpDevice->createTexture2D(mSnapAtlasWidth,height,ResourceFormat::R8Uint,1,1,nullptr,ResourceBindFlags::ShaderResource|ResourceBindFlags::UnorderedAccess);
     auto fill=program("BuildBrickRoma.cs.slang","fill",true);setup(fill);
-    auto middle=program("BuildBrixelizer.cs.slang","build_middle"),top=program("BuildBrixelizer.cs.slang","build_top");
-    for(auto p:{middle,top}){auto v=p->getRootVar();v["BrixBuildCB"]["gDims"]=mDims;v["BrixBuildCB"]["gAtlasTiles"]=uint3(1);bufferIfPresent(v,"bricks",mpBrixBricks);bufferIfPresent(v,"middle",mpBrixMiddle);bufferIfPresent(v,"top",mpBrixTop);}
+    auto middle=program("BuildBrickRomaHierarchy.cs.slang","build_middle"),top=program("BuildBrickRomaHierarchy.cs.slang","build_top");
+    for(auto p:{middle,top}){auto v=p->getRootVar();v["BrickRomaHierarchyCB"]["gDims"]=mDims;bufferIfPresent(v,"bricks",mpBrixBricks);bufferIfPresent(v,"middle",mpBrixMiddle);bufferIfPresent(v,"top",mpBrixTop);}
     mBrixMs=measure(c,[&](){uint32_t n=uint32_t(volume(bd));fill->execute(c,uint3(std::min(n,65535u)*8,((n+65534)/65535)*8,16));middle->execute(c,md);top->execute(c,td);});
     mBrixBytes=mSnapPayload+mSnapMetadata;mFieldMs=0;mDirty=false;mBuildCount++;
     // Drop all build vars, which otherwise retain the large bin/reference scratch.
@@ -899,6 +846,7 @@ void RayTraversalExperiment::buildBrickRoma(RenderContext* c)
 
 void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
 {
+    mWorkloadCaptureValid=false;
     if (!mEnabled)
         return;
     if (!mpScene)
@@ -935,13 +883,42 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
         if (!result)
             return;
         uint2 dim(result->getWidth(), result->getHeight());
+        // Structure creation calls releaseData(); do it before allocating diagnostic resources.
+#if FALCOR_NATIVE_BRIXELIZER
+        if(mAlgorithm==15 && !mpNative) { releaseData();mNativeConfig.brickSize=mCellSize*7.f;mpNative=std::make_shared<NativeBrixelizer>(mpDevice,mNativeConfig); }
+#endif
+        if(mAlgorithm==16 && mDirty) buildBrickRoma(c);
+        mWorkloadCaptureValid=false;
+        const uint64_t pixels=uint64_t(dim.x)*dim.y;
+        if(mExternalSecondary) {
+            FALCOR_CHECK(mWorkloadDiffuse && pixels>0 && pixels<=uint64_t(0xffffffffu)/3 &&
+                mpWorkloadRays && mpWorkloadRays->getElementCount()==pixels*3,
+                "External secondary ray dimensions changed: reload the fixture for the current output dimensions");
+        }
+        if(mWorkloadDiagnostic) {
+            FALCOR_CHECK(mAlgorithm==15 || mAlgorithm==16,"Workload diagnostics only support native and Snap16");
+            FALCOR_CHECK(pixels>0 && pixels<=uint64_t(0xffffffffu)/24,"Workload counter dimensions overflow");
+            uint32_t n=uint32_t(pixels*24);
+            if(!mpWorkload || mpWorkload->getElementCount()!=n) mpWorkload=mpDevice->createStructuredBuffer(4,n);
+        }
+        if(mWorkloadDiffuse && !mExternalSecondary) {
+            FALCOR_CHECK((mAlgorithm==15 || mAlgorithm==16) && pixels>0 && pixels<=uint64_t(0xffffffffu)/2,"Invalid diffuse workload dimensions or algorithm");
+            uint32_t n=uint32_t(pixels*2);
+            if(!mpWorkloadRays || mpWorkloadRays->getElementCount()!=n) mpWorkloadRays=mpDevice->createStructuredBuffer(16,n);
+            ProgramDesc desc;desc.addShaderModules(mpScene->getShaderModules());desc.addTypeConformances(mpScene->getTypeConformances());
+            desc.addShaderLibrary((kShaderDir/"WorkloadRays.cs.slang").string()).csEntry("main");
+            auto key=std::string("workload-rays");
+            if(!mPrograms.count(key)) mPrograms[key]=ComputePass::create(mpDevice,desc,mpScene->getSceneDefines(),true);
+            auto pass=mPrograms[key];auto v=pass->getRootVar();v["RayCB"]["cameraData"].setBlob(mpScene->getCamera()->getData());v["RayCB"]["frameDim"]=dim;v["rays"]=mpWorkloadRays;
+            mpScene->bindShaderDataForRaytracing(c,v["gScene"]);pass->execute(c,uint3(dim,1));c->uavBarrier(mpWorkloadRays.get());
+        }
         if (mAlgorithm == 15)
         {
 #if FALCOR_NATIVE_BRIXELIZER
-            if (!mpNative) { releaseData(); mNativeConfig.brickSize = mCellSize * 7.f; mpNative = std::make_shared<NativeBrixelizer>(mpDevice, mNativeConfig); }
             mNativeUpdateMs = mNativeFreeze ? 0 : measure(c, [&]() { mpNative->update(c, mpScene); });
             mTraceMs = measure(c, [&]() {
-                if(mNativeDiagnostic < 0) mpNative->trace(c, mpScene, result);
+                if(mWorkloadDiagnostic || mWorkloadDiffuse) mpNative->traceDiagnostic(c,mpScene,result,mWorkloadDiagnostic?6:0,mpWorkload,mpWorkloadRays,mWorkloadDiffuse,mExternalSecondary);
+                else if(mNativeDiagnostic < 0) mpNative->trace(c, mpScene, result);
                 else mpNative->traceDiagnostic(c, mpScene, result, uint32_t(mNativeDiagnostic));
             });
             mTraceCount++; mpLastResult = result; mDirty = false;
@@ -951,7 +928,6 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
         }
         else
         {
-        if (mAlgorithm == 16 && mDirty) buildBrickRoma(c);
         if (mAlgorithm != 8 && mAlgorithm != 16 && mDirty)
         {
             buildBase(c);
@@ -980,20 +956,10 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
             }
             buildROMA(c);
         }
-        if (mAlgorithm >= 10 && mAlgorithm <= 14)
-        {
-            buildSDF(c);
-            if (!mpBrixAtlas && mScratchFrames)
-            {
-                mStatus = "Retiring JFA scratch before Brixelizer atlas";
-                return;
-            }
-            buildBrixelizer(c);
-        }
         if (!mpTrace)
         {
             const std::string key = std::to_string(mAlgorithm) + ":" + std::to_string(mOmega) + ":" + std::to_string(mPackedFull) + ":" +
-                                    std::to_string(mAnyHit);
+                                    std::to_string(mAnyHit) + ":snap=" + std::to_string(mSnapOptimization);
             if (mTracePrograms.count(key))
                 mpTrace = mTracePrograms[key];
             else
@@ -1008,10 +974,9 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
                 DefineList defs;
                 if (mAlgorithm == 8)
                     defs.add(mpScene->getSceneDefines());
-                defs.add("BRIXEL_ATLAS_X", std::to_string(mBrixAtlasDims.x));
-                defs.add("BRIXEL_ATLAS_Y", std::to_string(mBrixAtlasDims.y));
-                defs.add("BRIXEL_ATLAS_Z", std::to_string(mBrixAtlasDims.z));
                 if (mSnapValidation) defs.add("SNAP_VALIDATE", "1");
+                defs.add("SNAP_OPTIMIZATION", std::to_string(mSnapOptimization));
+                if (mWorkloadDiagnostic) defs.add("WORKLOAD_DIAGNOSTIC", "1");
                 defs.add("SNAP_ATLAS_WIDTH", std::to_string(mSnapAtlasWidth));
                 defs.add("ALGORITHM", std::to_string(mAlgorithm));
                 defs.add("SDF_OMEGA", std::to_string(mOmega));
@@ -1026,6 +991,10 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
         if (mAlgorithm == 19) bindGVDBSource(v);
         v["CameraCB"]["gCameraData"].setBlob(mpScene->getCamera()->getData());
         v["gResult"] = result;
+        if(mWorkloadDiagnostic) v["gWorkload"]=mpWorkload;
+        v["WorkloadRayCB"]["gWorkloadDiffuse"]=mWorkloadDiffuse?1u:0u;
+        v["WorkloadRayCB"]["gExternalSecondary"]=mExternalSecondary?1u:0u;
+        v["gWorkloadRays"]=mpWorkloadRays;
         if (mAlgorithm == 8)
             mpScene->bindShaderDataForRaytracing(c, v["gScene"]);
         mTraceMs = measure(c, [&]() { mpTrace->execute(c, uint3(dim, 1)); });
@@ -1033,7 +1002,7 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
         mpLastResult = result;
         }
         mVisualizeMs = 0;
-        if (color)
+        if (color && !mSkipVisualization)
         {
             if (!mpVisualize)
                 mpVisualize = program("Visualize.cs.slang", "main");
@@ -1050,6 +1019,7 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
         if (mAlgorithm == 15) mTotalMs += mNativeUpdateMs;
 #endif
         mStatus = "Ready";
+        if(mWorkloadDiagnostic) { mWorkloadCaptureElements=pixels*24;mWorkloadCaptureValid=true; }
     }
     catch (const std::exception& e)
     {
@@ -1064,6 +1034,11 @@ Properties RayTraversalExperiment::getStatistics() const
 {
     Properties p = getProperties();
     p["status"] = mStatus;
+    p["workloadCaptureValid"]=mWorkloadCaptureValid;
+    p["workloadCounterElements"]=mpWorkload?uint64_t(mpWorkload->getElementCount()):0ull;
+    p["workloadRayElements"]=mpWorkloadRays?uint64_t(mpWorkloadRays->getElementCount()):0ull;
+    p["workloadTraceCachedPasses"]=uint32_t(mTracePrograms.size());
+    p["workloadRayGeneratorCached"]=mPrograms.count("workload-rays")!=0;
     p["dimensions"] = mDims;
     p["fieldLo"] = mLo;
     p["triangles"] = mTriangleCount;
@@ -1071,7 +1046,7 @@ Properties RayTraversalExperiment::getStatistics() const
                            ? mBinaryMs
                            : ((mAlgorithm == 4 && !mPackedFull) ? mGodotMs :
                               ((mAlgorithm == 4 || mAlgorithm == 5 || mAlgorithm == 17 || mAlgorithm == 18) ? mPackedMs : ((mAlgorithm == 6 || mAlgorithm == 7) ? mRomaMs : 0.)));
-    if ((mAlgorithm >= 10 && mAlgorithm <= 14) || mAlgorithm == 16)
+    if (mAlgorithm == 16)
         structure = mBrixMs;
 #if FALCOR_NATIVE_BRIXELIZER
     p["nativeUpdateMs"] = mNativeUpdateMs;
@@ -1084,9 +1059,6 @@ Properties RayTraversalExperiment::getStatistics() const
     p["brixelizerBuildMs"] = mBrixMs;
     p["brixelizerBytes"] = mBrixBytes;
     p["brixelizerActiveBricks"] = mBrixActive;
-    p["brixelizerAtlasDimensions"] = mBrixAtlasDims;
-    p["brixelizerAtlasCheckedSamples"] = mBrixChecked;
-    p["brixelizerCounterReadbackMs"] = mBrixCounterReadbackMs;
     p["voxelizationMs"] = mVoxelMs;
     p["jfaAndEncodingMs"] = mFieldMs;
     p["structureMs"] = structure;
@@ -1094,7 +1066,7 @@ Properties RayTraversalExperiment::getStatistics() const
     p["visualizeMs"] = mVisualizeMs;
     p["steadyPassMs"] = mTotalMs;
     p["prepareGpuMs"] =
-        mAlgorithm == 8 ? 0. : (mVoxelMs + (mAlgorithm <= 1 ? mFieldMs : ((mAlgorithm >= 10 && mAlgorithm <= 14) ? mFieldMs + structure : structure)));
+        mAlgorithm == 8 ? 0. : (mVoxelMs + (mAlgorithm <= 1 ? mFieldMs : structure));
     if (mAlgorithm == 16) p["prepareGpuMs"] = mVoxelMs + structure;
 #if FALCOR_NATIVE_BRIXELIZER
     if (mAlgorithm == 15) p["prepareGpuMs"] = mNativeUpdateMs;
@@ -1114,6 +1086,35 @@ Properties RayTraversalExperiment::getStatistics() const
     p["gpuBudgetMiB"] = double(mGpuBudgetBytes) / (1024 * 1024);
     p["gpuUsageBeforeAllocationMiB"] = double(mGpuUsageBytes) / (1024 * 1024);
     return p;
+}
+void RayTraversalExperiment::generateSecondaryFixture(const std::string& directory,uint32_t seed,float offset)
+{
+    FALCOR_CHECK(mpScene && mpLastResult && offset>=0 && offset<=.3f,"Invalid fixture request");
+    auto dim=uint2(mpLastResult->getWidth(),mpLastResult->getHeight());uint64_t pixels=uint64_t(dim.x)*dim.y;
+    FALCOR_CHECK(pixels<=0xffffffffu/16,"Fixture dimensions overflow");
+    auto fixture=mpDevice->createStructuredBuffer(16,uint32_t(pixels*16));auto rays=mpDevice->createStructuredBuffer(16,uint32_t(pixels*3));
+    ProgramDesc d;d.addShaderModules(mpScene->getShaderModules());d.addTypeConformances(mpScene->getTypeConformances());d.addShaderLibrary((kShaderDir/"SecondaryFixture.cs.slang").string()).csEntry("main");
+    auto pass=ComputePass::create(mpDevice,d,mpScene->getSceneDefines(),true);auto v=pass->getRootVar();v["FixtureCB"]["cameraData"].setBlob(mpScene->getCamera()->getData());v["FixtureCB"]["frameDim"]=dim;v["FixtureCB"]["seed"]=seed;v["FixtureCB"]["offset"]=offset;v["fixture"]=fixture;v["rays"]=rays;
+    auto c=mpDevice->getRenderContext();mpScene->bindShaderDataForRaytracing(c,v["gScene"]);pass->execute(c,uint3(dim,1));
+    for(auto pair:{std::make_pair(fixture,"fixture.bin"),std::make_pair(rays,"rays.bin")}) { auto values=pair.first->getElements<float4>();std::ofstream f(std::filesystem::path(directory)/pair.second,std::ios::binary);f.write(reinterpret_cast<const char*>(values.data()),values.size()*sizeof(float4));FALCOR_CHECK(f.good(),"Fixture write failed"); }
+}
+void RayTraversalExperiment::loadSecondaryRays(const std::string& filename)
+{
+    FALCOR_CHECK(mpLastResult,"Load secondary after primary field is ready");
+    uint64_t n=uint64_t(mpLastResult->getWidth())*mpLastResult->getHeight()*3;
+    FALCOR_CHECK(n<=0xffffffffu,"External ray dimensions overflow");
+    std::ifstream f(filename,std::ios::binary|std::ios::ate);FALCOR_CHECK(f && uint64_t(f.tellg())==n*16,"External ray size mismatch");f.seekg(0);std::vector<float4> values(n);f.read(reinterpret_cast<char*>(values.data()),n*16);FALCOR_CHECK(f.good(),"External ray read failed");
+    setWorkloadDiffuse(true);mExternalSecondary=true;mpWorkloadRays=mpDevice->createStructuredBuffer(16,uint32_t(n),ResourceBindFlags::ShaderResource,MemoryType::DeviceLocal,values.data());
+    auto copy=mpWorkloadRays->getElements<float4>();std::ofstream out(filename+".upload-readback",std::ios::binary);out.write(reinterpret_cast<const char*>(copy.data()),copy.size()*16);FALCOR_CHECK(out.good(),"External ray readback failed");
+}
+void RayTraversalExperiment::saveWorkload(const std::string& filename)
+{
+    FALCOR_CHECK(mEnabled && mWorkloadDiagnostic && mWorkloadCaptureValid && mpWorkload &&
+        mpWorkload->getElementCount()==mWorkloadCaptureElements,"No completed workload diagnostic capture");
+    auto values=mpWorkload->getElements<uint32_t>();
+    std::ofstream f(filename,std::ios::binary);
+    f.write(reinterpret_cast<const char*>(values.data()),std::streamsize(values.size()*4));
+    FALCOR_CHECK(f.good(),"Failed writing workload output");
 }
 void RayTraversalExperiment::saveResults(const std::string& filename)
 {
@@ -1274,11 +1275,12 @@ void RayTraversalExperiment::renderUI(Gui::Widgets& w)
     if (!mEnabled)
         return;
     Gui::DropdownList list;
-    for (uint32_t i = 0; i < std::size(kAlgorithms); i++)
-        list.push_back({i, kAlgorithms[i]});
+    for (const auto& entry : kAlgorithms)
+        list.push_back({entry.id, entry.name});
     uint32_t algorithm = mAlgorithm;
     if (w.dropdown("Algorithm", list, algorithm))
-        setAlgorithm(kAlgorithms[algorithm]);
+        for (const auto& entry : kAlgorithms)
+            if (entry.id == algorithm) { setAlgorithm(entry.name); break; }
     float cell = mCellSize;
     if (w.var("Cell size", cell, .001f, 100.f, .01f))
         setCellSize(cell);

@@ -1,4 +1,7 @@
 """Mogwai: independent process per mode, controlled frozen camera, raw outputs."""
+# Archived fixed-output entrypoint: fail before importing Falcor or writing data.
+raise RuntimeError('Archived 1126 entrypoint disabled: it would overwrite historical results. Use full_compare.py through run_full_compare.py with a new --output directory.')
+
 import json, os
 from pathlib import Path
 from falcor import RenderGraph, createPass, float3

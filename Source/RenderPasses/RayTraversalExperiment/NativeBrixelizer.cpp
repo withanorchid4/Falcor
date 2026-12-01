@@ -26,7 +26,7 @@ struct NativeBrixelizer::Impl
     ref<Texture> atlas;
     ref<Buffer> bricks, scratch, trees[24], maps[24];
     ref<ComputePass> trace;
-    ref<ComputePass> diagnostic[6];
+    ref<ComputePass> diagnostic[7];
     ref<Texture> oracle, witness;
     ref<Sampler> sampler;
     ref<Scene> scene;
@@ -150,16 +150,17 @@ void NativeBrixelizer::trace(RenderContext* c, const ref<Scene>& scene, const re
     for(uint32_t i=0;i<24;i++) { v["gTrees"][i]=m->trees[i]; v["gMaps"][i]=m->maps[i]; }
     m->trace->execute(c,uint3(output->getWidth(),output->getHeight(),1));
 }
-void NativeBrixelizer::traceDiagnostic(RenderContext* c, const ref<Scene>& scene, const ref<Texture>& output, uint32_t variant)
+void NativeBrixelizer::traceDiagnostic(RenderContext* c, const ref<Scene>& scene, const ref<Texture>& output, uint32_t variant, const ref<Buffer>& workload, const ref<Buffer>& rays, bool diffuse, bool externalSecondary)
 {
-    FALCOR_CHECK(variant < 6, "Invalid diagnostic variant");
+    FALCOR_CHECK(variant < 7, "Invalid diagnostic variant");
     if (!m->oracle || m->oracle->getWidth()!=output->getWidth() || m->oracle->getHeight()!=output->getHeight())
         m->oracle=m->device->createTexture2D(output->getWidth(),output->getHeight(),ResourceFormat::RGBA32Uint,1,1,nullptr,ResourceBindFlags::ShaderResource|ResourceBindFlags::UnorderedAccess);
     if (!m->witness || m->witness->getWidth()!=output->getWidth() || m->witness->getHeight()!=output->getHeight())
         m->witness=m->device->createTexture2D(output->getWidth(),output->getHeight(),ResourceFormat::R32Uint,1,1,nullptr,ResourceBindFlags::UnorderedAccess);
     if (!m->diagnostic[variant]) {
         ProgramDesc d; d.addShaderLibrary((std::filesystem::path(__FILE__).parent_path()/"NativeBrixelizerDiagnostic.cs.slang").string()).csEntry("main");
-        DefineList defs; defs.add("ABLATION_VARIANT",std::to_string(variant==5?0:variant)); defs.add("ABLATION_RECORD",variant==5?"1":"0");
+        DefineList defs; defs.add("ABLATION_VARIANT",std::to_string(variant>=5?0:variant)); defs.add("ABLATION_RECORD",variant==5?"1":"0");
+        if(variant==6) defs.add("WORKLOAD_DIAGNOSTIC","1");
         m->diagnostic[variant]=ComputePass::create(m->device,d,defs,true);
     }
     auto pass=m->diagnostic[variant]; auto v=pass->getRootVar();
@@ -176,11 +177,22 @@ void NativeBrixelizer::traceDiagnostic(RenderContext* c, const ref<Scene>& scene
         if(variant==1 || variant==5) v["gOracle"]=m->oracle;
         if(variant==3) v["gWitness"]=m->witness;
     }
+    v["Params"]["gWorkloadDiffuse"]=diffuse?1u:0u;
+    v["Params"]["gExternalSecondary"]=externalSecondary?1u:0u;
+    v["gWorkloadRays"]=rays;
+    if(variant==6) v["gWorkload"]=workload;
     v["gResult"]=output; pass->execute(c,uint3(output->getWidth(),output->getHeight(),1));
+}
+void NativeBrixelizer::clearDiagnosticBindings()
+{
+    // Compute vars retain UAV/SRV references even when the owning pass drops its buffers.
+    for(auto& pass:m->diagnostic) pass=nullptr;
 }
 Properties NativeBrixelizer::statistics() const
 {
-    Properties p; p["nativeFrames"]=m->frame; p["nativeExternalBytes"]=m->bytes; p["nativeScratchBytes"]=m->scratchBytes;
+    Properties p; uint32_t cached=0;for(const auto& pass:m->diagnostic) if(pass) cached++;
+    p["diagnosticCachedPasses"]=cached;
+    p["nativeFrames"]=m->frame; p["nativeExternalBytes"]=m->bytes; p["nativeScratchBytes"]=m->scratchBytes;
     p["nativeCreatedCascades"]=m->config.cascades*3; p["nativeQueryStartRaw"]=m->config.startCascade+2*m->config.cascades; p["nativeQueryEndRaw"]=m->config.endCascade+2*m->config.cascades;
     p["nativeBrickWorldSize"]=m->config.brickSize; p["nativeCellSpacing"]=m->config.brickSize/7.f;
     p["nativeFreeBricks"]=m->stats.contextStats.freeBricks; p["nativeBricksAllocated"]=m->stats.contextStats.brickAllocationsSucceeded;

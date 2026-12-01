@@ -1,3 +1,4 @@
+# Historical offline analysis of pre-cleanup archives; not a current benchmark runner.
 """Summarize native timings and compare raw camera-ray outputs with the old suite."""
 import argparse
 import hashlib

@@ -34,6 +34,21 @@ public:
     void setNativeFreeze(bool v) { mNativeFreeze=v; }
     Properties getStatistics() const;
     void saveResults(const std::string& filename);
+    bool getWorkloadDiagnostic() const { return mWorkloadDiagnostic; }
+    void setWorkloadDiagnostic(bool v);
+    void saveWorkload(const std::string& filename);
+    void generateSecondaryFixture(const std::string& directory, uint32_t seed, float offset);
+    void loadSecondaryRays(const std::string& filename);
+    bool mExternalSecondary = false;
+    bool getWorkloadDiffuse() const { return mWorkloadDiffuse; }
+    void setWorkloadDiffuse(bool v);
+    bool mWorkloadDiffuse = false;
+    ref<Buffer> mpWorkloadRays;
+    bool mWorkloadDiagnostic = false;
+    bool mWorkloadCaptureValid = false;
+    uint64_t mWorkloadCaptureElements = 0;
+    void clearWorkloadBindings(bool clearCounters, bool clearRays);
+    ref<Buffer> mpWorkload;
     void runGVDBQA(const std::string& directory);
     void runGVDBSourceQA(const std::string& directory);
     void runGodotQA(const std::string& directory);
@@ -55,7 +70,6 @@ private:
     uint64_t mGVDBBytes = 0;
     double mGVDBBuildMs = 0;
     void buildROMA(RenderContext*);
-    void buildBrixelizer(RenderContext*);
     void buildBrickRoma(RenderContext*);
     ref<Texture> mpSnapMasks;
     ref<Buffer> mpSnapBases;
@@ -63,6 +77,12 @@ private:
     uint32_t mSnapReferences = 0, mSnapAtlasWidth = 0;
     uint64_t mBaseBuildCount = 0;
     bool mSnapValidation = false;
+    bool mSkipVisualization = false;
+    uint32_t mSnapOptimization = 0;
+public:
+    uint32_t getSnapOptimization() const { return mSnapOptimization; }
+    void setSnapOptimization(uint32_t v);
+private:
     double measure(RenderContext*, const std::function<void()>&);
     void linearDispatch(RenderContext*, const ref<ComputePass>&, uint64_t count);
     void releaseData();
@@ -83,10 +103,9 @@ private:
     float3 mLo = float3(0);
     uint4 mLevelInfo[6] = {};
     uint4 mPackedOffsets = uint4(0);
-    uint3 mBrixAtlasDims = uint3(8);
-    uint32_t mBrixActive = 0, mBrixChecked = 0;
+    uint32_t mBrixActive = 0;
     uint64_t mBrixBytes = 0;
-    double mBrixMs = 0, mBrixCounterReadbackMs = 0;
+    double mBrixMs = 0;
     double mVoxelMs = 0, mFieldMs = 0, mStructureMs = 0, mTraceMs = 0, mVisualizeMs = 0, mTotalMs = 0;
     double mBinaryMs = 0, mPackedMs = 0, mGodotMs = 0, mRomaMs = 0;
     uint64_t mBuildCount = 0, mTraceCount = 0;
@@ -94,7 +113,7 @@ private:
     uint64_t mGpuBudgetBytes = 0, mGpuUsageBytes = 0;
     ref<Scene> mpScene;
     ref<Buffer> mpOccupancy, mpInstances, mpHierarchy, mpPacked, mpRoma[3], mpViews;
-    ref<Texture> mpField, mpLastResult, mpBrixAtlas, mpGodotBlocks, mpGodotRegions;
+    ref<Texture> mpField, mpLastResult, mpGodotBlocks, mpGodotRegions;
     ref<Buffer> mpBrixBricks, mpBrixMiddle, mpBrixTop;
     ref<Sampler> mpSampler;
     ref<ComputePass> mpTrace, mpVisualize;

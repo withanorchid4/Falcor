@@ -5,7 +5,7 @@ ROOT=Path(__file__).resolve().parents[2]
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--executable',type=Path,default=ROOT/'build/falcor-traversal/runtime/Mogwai.exe')
-    parser.add_argument('--output',type=Path,default=ROOT/'build/falcor-traversal/brixelizer-integrated')
+    parser.add_argument('--output',type=Path,default=ROOT/'build/falcor-traversal/current-suite')
     parser.add_argument('--scenes',nargs='+',default=['sponza','emerald-square'])
     parser.add_argument('--cells',nargs='+',type=float,default=[.2,.4,.8,1.6])
     parser.add_argument('--build-runs',type=int,default=3)

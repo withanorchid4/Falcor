@@ -1,4 +1,9 @@
-"""Raw hit/depth/flags, timing spread, and explicitly separated storage accounting."""
+"""Historical 1126 archive analysis only, not a current runner's paired analyzer.
+
+Reads the fixed 1126 results tree, including historical retired adapter JSON.
+Do not mix fresh runs into that tree or use this to summarize current modes.
+Raw hit/depth/flags, timing spread, and separated storage accounting.
+"""
 import json
 from pathlib import Path
 import numpy as np

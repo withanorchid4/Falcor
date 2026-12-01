@@ -1,4 +1,4 @@
-# Brixelizer 光线步进独立实验
+# Brixelizer 光线步进历史归档
 
 参考 [AMD FidelityFX SDK v1.1.4 的 FfxBrixelizerTraverseRaw](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v1.1.4/sdk/include/FidelityFX/gpu/brixelizer/ffx_brixelizer_trace_ops.h)，移植为 WGSL：16 / 4 / 1 砖块层级、紧致 AABB 跳空、砖块内 SDF marching。底层节点用 30 bit 保存 AABB，每个砖块用 18 bit 保存 AABB，R8 atlas 使用硬件三线性采样。
 
@@ -19,19 +19,9 @@
 - 正式适配版上限为每条光线 512 次 SDF 采样、4096 次层级访问；单独测试原版块内 8 步限制的影响。原版跨级联使用的 32 次外层预算未用于单层全场景实验。
 - atlas 采用编译期已知的 2 的幂尺寸，砖块地址在进入块时计算，避免每次采样做整数除法。
 
-## 运行
+## 已退役，仅历史归档（2026-12-01）
 
-在仓库根目录使用已有 `.venv-sdf`：
-
-```powershell
-.venv-sdf/Scripts/python.exe scripts/brixelizer-benchmark/benchmark.py --self-check-only
-.venv-sdf/Scripts/python.exe scripts/brixelizer-benchmark/benchmark.py --scene sponza --cell-size 0.2
-.venv-sdf/Scripts/python.exe scripts/brixelizer-benchmark/benchmark.py --scene emerald-square --cell-size 0.2
-```
-
-格子大小可换为 `0.4`、`0.8`、`1.6`。默认 RTX 5070、1920×1080、每像素一条相机主射线；预热 20 轮、测量 100 轮，每轮随机排列方法顺序，GPU timestamp 计时。不要与其他 GPU 基准同时运行。
-
-四种方法：原始 SDF；相同分层步进直接读密集场（诊断层级成本）；相同分层步进读稀疏 atlas（正式适配版）；atlas 块内最多 8 步（有损诊断）。不包含完整 GI 或次级光线。
+本目录为旧单体积 adapter 的历史源码和许可归档，不是当前实现。`benchmark.py` 在导入前即报错退出，不可运行。WGSL 仅作来源/旧结果审计，不被当前插件引用。历史报告、数据和离线 `summarize.py` 保留；如需历史复现，请检出相应历史版本，不应在当前工作树启用旧实现。当前使用 Falcor 的 `amd-brixelizer-native` 或 `aabb-roma-brick-snap16`。
 
 ## 验证与计时边界
 

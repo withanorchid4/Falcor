@@ -1,3 +1,4 @@
+# Historical offline analysis of the 1130 archives only; not for current benchmark runs.
 """Summarize full-suite timings and per-pixel correctness boundaries."""
 import argparse
 import hashlib

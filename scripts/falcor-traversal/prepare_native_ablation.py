@@ -60,4 +60,28 @@ for anchor,args in (
     ('        ray_t = max(orig_ray_t, cascade_hit_max - CINFO.voxel_size);', 'ray_origin, ray_idirection, CINFO.grid_min, CINFO.grid_max')):
     assert anchor in s
     s=s.replace(anchor,'#if ABLATION_VARIANT == 3\n        { float da,db; AblationIntersect('+args+',da,db); }\n#endif\n'+anchor,1)
+# Independent workload diagnostics: preserve original arithmetic and predicates.
+def insert(anchor, text):
+    global s
+    assert s.count(anchor)==1, (anchor,s.count(anchor))
+    s=s.replace(anchor,text+anchor)
+insert('        FfxBrixelizerCascadeInfo CINFO =', '        WC(0);\n')
+insert('        if (FfxBrixelizerIntersectAABB(ray_origin, ray_idirection, cascade_aabb_min', '        WC(4);\n')
+insert('                hit.iter_count++;\n                local_iter_cnt++;', '                if(level==0) { WC(1); } else { WC(2); }\n')
+# Actual stamp AABB tests exclude the original short-circuited empty-x predicate.
+insert('                if (ffxAsUInt32(stamp_aabb_min.x)', '                if(ffxAsUInt32(stamp_aabb_min.x)!=ffxAsUInt32(stamp_aabb_max.x)) { WC(5); }\n')
+insert('                            hit.iter_count++;\n                            local_iter_cnt++;', '                            WC(3);\n')
+# Slot10 is reserved in this capture schema; uninitialized transitions are
+# exactly slot13-slot11 (both break to the single cascade-transition block).
+insert('                            if (FfxBrixelizerIsValidID(brick_id))', '                            if(brick_id==FFX_BRIXELIZER_UNINITIALIZED_ID) { WC(10); }\n')
+insert('                                FfxFloat32x3 voxel_min', '                                WC(7);\n')
+insert('                                if (FfxBrixelizerIntersectAABB(ray_cursor', '                                WC(6);\n')
+insert('                                    FfxFloat32x3 uvw          =', '                                    WC(8);\n')
+insert('                                        dist = FfxBrixelizerSampleBrixelDistance', '                                        WC(9);\n')
+insert('                                        uvw += ray_direction * dist;', '                                        if(i==7) { WC(12); }\n')
+# Exhaustion is a cascade transition, not automatically a final miss.
+s=s.replace('if (local_iter_cnt > ITER_LIMIT)\n                    break;', 'if (local_iter_cnt > ITER_LIMIT) { WC(11); break; }')
+s=s.replace('if (local_iter_cnt > ITER_LIMIT)\n                                break;', 'if (local_iter_cnt > ITER_LIMIT) { WC(11); break; }')
+insert('            ray_t = max(orig_ray_t, ray_t - CINFO.voxel_size);', '            WC(13);\n')
+insert('        FfxBrixelizerIntersectAABB(ray_origin, ray_idirection, CINFO.grid_min', '        WC(14);\n')
 (SRC/'NativeBrixelizerDiagnosticTrace.h').write_text(s)

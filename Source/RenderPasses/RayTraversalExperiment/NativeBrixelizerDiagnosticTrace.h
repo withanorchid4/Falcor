@@ -124,6 +124,7 @@ FfxBoolean FfxBrixelizerTraverseRaw(in FfxBrixelizerRayDesc ray_desc, out FfxBri
     cascade_id               = ffxWaveMin(cascade_id);
     for (; cascade_id <= g_end_cascade; cascade_id++) {
         cascade_id               = ffxWaveReadLaneFirstU1(cascade_id);
+        WC(0);
         FfxBrixelizerCascadeInfo CINFO = GetCascadeInfo(cascade_id);
         const FfxFloat32 voxel_size = CINFO.voxel_size;
         local_iter_cnt           = 0;
@@ -144,6 +145,7 @@ FfxBoolean FfxBrixelizerTraverseRaw(in FfxBrixelizerRayDesc ray_desc, out FfxBri
             continue;
         }
 
+        WC(4);
         if (FfxBrixelizerIntersectAABB(ray_origin, ray_idirection, cascade_aabb_min, cascade_aabb_max,
                 /* out */ cascade_hit_min,
                 /* out */ cascade_hit_max)) {
@@ -155,10 +157,10 @@ FfxBoolean FfxBrixelizerTraverseRaw(in FfxBrixelizerRayDesc ray_desc, out FfxBri
             cascade_hit_max = min(cascade_hit_max, ray_desc.t_max);
 
             while (ray_t < cascade_hit_max) {
+                if(level==0) { WC(1); } else { WC(2); }
                 hit.iter_count++;
                 local_iter_cnt++;
-                if (local_iter_cnt > ITER_LIMIT)
-                    break;
+                if (local_iter_cnt > ITER_LIMIT) { WC(11); break; }
 
                 ray_cursor = ray_origin + ray_direction * ray_t;
 
@@ -191,6 +193,7 @@ FfxBoolean FfxBrixelizerTraverseRaw(in FfxBrixelizerRayDesc ray_desc, out FfxBri
 #endif
                 FfxFloat32 stamp_aabb_hit_max;
                 FfxFloat32 stamp_aabb_hit_min;
+                if(ffxAsUInt32(stamp_aabb_min.x)!=ffxAsUInt32(stamp_aabb_max.x)) { WC(5); }
                 if (ffxAsUInt32(stamp_aabb_min.x) == ffxAsUInt32(stamp_aabb_max.x) || !FfxBrixelizerIntersectAABB(ray_origin, ray_idirection, stamp_aabb_min, stamp_aabb_max,
                         /* out */ stamp_aabb_hit_min,
                         /* out */ stamp_aabb_hit_max)) { // empty node
@@ -213,10 +216,10 @@ FfxBoolean FfxBrixelizerTraverseRaw(in FfxBrixelizerRayDesc ray_desc, out FfxBri
                         stamp_aabb_hit_max = min(stamp_aabb_hit_max, ray_desc.t_max);
 
                         while (ray_t < stamp_aabb_hit_max) {
+                            WC(3);
                             hit.iter_count++;
                             local_iter_cnt++;
-                            if (local_iter_cnt > ITER_LIMIT)
-                                break;
+                            if (local_iter_cnt > ITER_LIMIT) { WC(11); break; }
 
                             ray_cursor = ray_origin + ray_direction * ray_t;
 
@@ -233,7 +236,9 @@ FfxBoolean FfxBrixelizerTraverseRaw(in FfxBrixelizerRayDesc ray_desc, out FfxBri
                                 local_iter_cnt = ITER_LIMIT + 1;
                                 break;
                             }
+                            if(brick_id==FFX_BRIXELIZER_UNINITIALIZED_ID) { WC(10); }
                             if (FfxBrixelizerIsValidID(brick_id)) {
+                                WC(7);
                                 FfxFloat32x3 voxel_min       = FfxFloat32x3(voxel.x, voxel.y, voxel.z) * CINFO.voxel_size + CINFO.grid_min;
                                 FfxUInt32    brick_aabb_pack = LoadBricksAABB(FfxBrixelizerBrickGetIndex(brick_id));
                                 FfxUInt32x3  brick_aabb_umin = FfxBrixelizerUnflattenPOT(brick_aabb_pack & ((1 << 9) - 1), 3);
@@ -242,6 +247,7 @@ FfxBoolean FfxBrixelizerTraverseRaw(in FfxBrixelizerRayDesc ray_desc, out FfxBri
                                 FfxFloat32x3 brick_aabb_max  = voxel_min - FFX_BROADCAST_FLOAT32X3(CINFO.voxel_size / FfxFloat32(2.0 * 7.0)) + FfxFloat32x3(brick_aabb_umax) * (CINFO.voxel_size / FfxFloat32(7.0));
                                 FfxFloat32   brick_hit_min;
                                 FfxFloat32   brick_hit_max;
+                                WC(6);
                                 if (FfxBrixelizerIntersectAABB(ray_cursor, ray_idirection, brick_aabb_min, brick_aabb_max,
                                         /* out */ brick_hit_min,
                                         /* out */ brick_hit_max)) {
@@ -256,6 +262,7 @@ FfxBoolean FfxBrixelizerTraverseRaw(in FfxBrixelizerRayDesc ray_desc, out FfxBri
                                         return true;
                                     }
 #else
+                                    WC(8);
                                     FfxFloat32x3 uvw          = (ray_cursor + brick_hit_min * ray_direction - voxel_min) * CINFO.ivoxel_size;
                                     FfxFloat32   dist         = FfxFloat32(1.0);
                                     FfxFloat32   total_dist   = 0.0f;
@@ -264,6 +271,7 @@ FfxBoolean FfxBrixelizerTraverseRaw(in FfxBrixelizerRayDesc ray_desc, out FfxBri
                                     FfxFloat32x3 uvw_max      = uvw_min + FFX_BROADCAST_FLOAT32X3(FfxFloat32(7.0)) / FfxFloat32(FFX_BRIXELIZER_STATIC_CONFIG_SDF_ATLAS_SIZE);
                                     for (FfxUInt32 i = 0; i < 8; i++) {
                                         hit.iter_count++;
+                                        WC(9);
                                         dist = FfxBrixelizerSampleBrixelDistance(uvw_min, uvw_max, uvw) - FFX_BRIXELIZER_TRAVERSAL_EPS;
 #if ABLATION_VARIANT == 2
                                         float duplicate=FfxBrixelizerSampleBrixelDistance(uvw_min,uvw_max,uvw+gDuplicateOffset.xxx)-FFX_BRIXELIZER_TRAVERSAL_EPS;
@@ -282,6 +290,7 @@ FfxBoolean FfxBrixelizerTraverseRaw(in FfxBrixelizerRayDesc ray_desc, out FfxBri
                                             hit.uvwc     = PackUVWC(FfxFloat32x4(uvw, 0.0));
                                             return true;
                                         }
+                                        if(i==7) { WC(12); }
                                         uvw += ray_direction * dist;
                                         total_dist += dist;
                                         if (any(FFX_GREATER_THAN(abs(uvw - FFX_BROADCAST_FLOAT32X3(0.5)), FFX_BROADCAST_FLOAT32X3(0.501))))
@@ -306,11 +315,13 @@ FfxBoolean FfxBrixelizerTraverseRaw(in FfxBrixelizerRayDesc ray_desc, out FfxBri
         }
 
         if (local_iter_cnt > ITER_LIMIT) {
+            WC(13);
             ray_t = max(orig_ray_t, ray_t - CINFO.voxel_size);
             continue;
         }
 
         // advance ray to end of current cascade
+        WC(14);
         FfxBrixelizerIntersectAABB(ray_origin, ray_idirection, CINFO.grid_min, CINFO.grid_max, /* out */ cascade_hit_min, /* out */ cascade_hit_max);
 #if ABLATION_VARIANT == 3
         { float da,db; AblationIntersect(ray_origin, ray_idirection, CINFO.grid_min, CINFO.grid_max,da,db); }

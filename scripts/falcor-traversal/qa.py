@@ -27,27 +27,13 @@ def setup(name,props):
 g,p=setup('Options',dict(cellSize=.4,packedFullLevels=True,romaAngular=8,romaResolution=32,synchronousTiming=True))
 m.renderFrame();assert not p.enabled and p.getStats()['buildCount']==0 and not p.getStats()['hasOccupancy'];checks['default_disabled']=True
 p.enabled=True
-for mode in ('dda-absolute','hdda','hdda-packed','fast-hdda','roma-snap','roma-nosnap','sdf','sdf-enhanced','hwrt','brixelizer','brixelizer-dense','brixelizer-atlas-8','brixelizer-dense-manual','brixelizer-atlas-manual'):
+for mode in ('dda-absolute','hdda','hdda-packed','fast-hdda','roma-snap','roma-nosnap','sdf','sdf-enhanced','hwrt'):
     p.algorithm=mode;ready(p);a=data(p,mode)
     if mode=='dda-absolute':reference=a[:]
     if mode in ('hdda','hdda-packed','fast-hdda'):
         assert a[2::4]==reference[2::4]
         assert max((abs(a[i]-reference[i]) for i in range(0,len(a),4) if a[i+2]>0),default=0)<.001
     if mode=='roma-snap':snap=a[:]
-    if mode=='brixelizer-dense-manual':manual=a[:]
-    if mode=='brixelizer-atlas-manual':
-        assert a==manual,'Identical-weight Brixelizer atlas/dense mismatch'
-        assert p.getStats()['brixelizerAtlasCheckedSamples']==8192
-        checks['brixelizer_identical_weights_and_atlas_bytes']=True
-# The central ray in an odd-sized image has exactly two parallel slab axes.
-c=m.scene.camera;target_before=(c.target.x,c.target.y,c.target.z)
-c.target=float3(c.position.x+1,c.position.y,c.position.z)
-for mode in ('brixelizer-dense-manual','brixelizer-atlas-manual','brixelizer'):
-    p.algorithm=mode;ready(p);axis=data(p,'axis-'+mode)
-    if mode=='brixelizer-dense-manual':axis_reference=axis
-    if mode=='brixelizer-atlas-manual':assert axis==axis_reference
-c.target=float3(*target_before)
-checks['brixelizer_parallel_axes']=True
 checks['odd_resolution_all_modes_no_exhaustion']=True
 checks['full_packed_matches_absolute_dda']=True
 checks['roma_64_directions_fixed_resolution']=True

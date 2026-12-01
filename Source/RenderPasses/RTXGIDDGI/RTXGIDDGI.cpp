@@ -75,6 +75,9 @@ Properties RTXGIDDGI::getProperties() const
     Properties p;
     p["worldCache"] = mOptions.worldCache;
     p["sharc"] = mOptions.sharc;
+    p["kajiya"] = mOptions.kajiya;
+    p["kajiyaDiagnostics"] = mOptions.kajiyaDiagnostics;
+    p["kajiyaLinearSH"] = mOptions.kajiyaLinearSH;
     p["sharcCompact"] = mOptions.sharcCompact;
     p["sharcLocalOnlyGather"] = mOptions.sharcLocalOnlyGather;
     p["commonCacheGather"] = mOptions.commonCacheGather;
@@ -172,6 +175,9 @@ void RTXGIDDGI::setProperties(const Properties& properties)
                            name != "wrcCellsLod" && name != "wrcCellsOpacity";
         if (name == "worldCache") next.worldCache = value;
         else if (name == "sharc") next.sharc = value;
+        else if (name == "kajiya") next.kajiya = value;
+        else if (name == "kajiyaDiagnostics") next.kajiyaDiagnostics = value;
+        else if (name == "kajiyaLinearSH") next.kajiyaLinearSH = value;
         else if (name == "sharcCompact") next.sharcCompact = value;
         else if (name == "sharcLocalOnlyGather") next.sharcLocalOnlyGather = value;
         else if (name == "commonCacheGather") next.commonCacheGather = value;
@@ -335,10 +341,17 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         std::isfinite(next.worldCacheDensity) && next.worldCacheDensity >= 1.f && next.worldCacheDensity <= 63.f,
         "Invalid WorldCache settings.");
     FALCOR_CHECK(std::isfinite(next.sharcSceneScale) && next.sharcSceneScale >= 1.f && next.sharcSceneScale <= 63.f, "Invalid SHaRC scale.");
+    FALCOR_CHECK(!(next.kajiya && next.sharc), "Kajiya and SHaRC are mutually exclusive.");
+    if (next.kajiya)
+    {
+        FALCOR_CHECK(next.commonCacheGather && next.gatherDiffuse && !next.gatherSpecular,
+            "Kajiya requires commonCacheGather and diffuse-only final gather.");
+        next.worldCache = true;
+    }
     if (next.sharc) next.worldCache = true;
     if (next.sharc && next.sharcSceneScale != mOptions.sharcSceneScale) mWorldCacheReset = true;
     if (next.worldCache) { next.finalGather = true; next.restirGather = false; next.showProbes = false; next.useWRC = false; next.showWrcCells = false; }
-    if (next.worldCache != mOptions.worldCache || next.sharc != mOptions.sharc ||
+    if (next.worldCache != mOptions.worldCache || next.sharc != mOptions.sharc || next.kajiya != mOptions.kajiya ||
         (next.sharc && next.sharcCompact != mOptions.sharcCompact))
     {
         mReallocate = mResetPending = mRebuildPrograms = true;
@@ -353,6 +366,7 @@ void RTXGIDDGI::setProperties(const Properties& properties)
     if (next.worldCacheFirstRadius != mOptions.worldCacheFirstRadius || next.worldCacheResolution != mOptions.worldCacheResolution)
         mWorldCacheReset = true;
     mRestirResetPending |= refreshLighting;
+    if (next.kajiyaDiagnostics != mOptions.kajiyaDiagnostics) mKjDiagnosticsEnabled = false;
     mOptions = next;
     mOptionsChanged |= refreshLighting;
 }
@@ -378,6 +392,7 @@ void RTXGIDDGI::setScene(RenderContext* context, const ref<Scene>& scene)
     mpProbeCaptureProgram = nullptr; mpProbeCaptureVars = nullptr; mpProbeCaptureCull = nullptr; mpProbeMeshBounds = nullptr; mpProbeCaptureCompare = nullptr; mpProbeCaptureReference = nullptr; mpProbeCaptureDifference = nullptr;
     mpScene = scene;
     mWorldCacheReset = true;
+    mKjReset = true;
     mpRestirInitial = mpRestirTemporal = mpRestirSpatial = mpRestirHistory = nullptr;
     mRestirHistoryValid = false;
     mRestirResetPending = true;
@@ -411,6 +426,7 @@ void RTXGIDDGI::onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags
     if (is_set(flags, U::RecompileNeeded | U::GeometryChanged))
     {
         mRebuildPrograms = true;
+        mKjReset = true;
         if (!mOptions.worldCache || mOptions.sharc) mResetPending = true;
     }
     if (is_set(flags, U::EnvMapChanged)) mpEnvMapSampler = nullptr;
@@ -475,6 +491,9 @@ void RTXGIDDGI::createPrograms()
     buildRayProgram(mRestirTemporalProgram, kRayShader, "restirTemporal");
     buildRayProgram(mRestirSpatialProgram, kRayShader, "restirSpatial");
     buildRayProgram(mRestirIntegrateProgram, kRayShader, "restirIntegrate");
+    mKjAccessibility = {}; mKjValidate = {}; mKjTrace = {};
+    for (auto& pass : mpKjLifecycle) pass = nullptr;
+    mKjReset = true;
     mWorldCacheTrace = {};
     mpWorldCacheLightGrid = mpWorldCacheGenerate = mpWorldCacheLast = mpWorldCacheDirect = mpWorldCacheResolve = mpWorldCacheBackprop = nullptr;
     // WRC pipelines are compiled lazily and never replace the original traceProbes entry point.
@@ -896,9 +915,11 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     bool mathChanged = ray.program->addDefine("DDGI_HOIST_NORMAL_OCT",mOptions.hoistNormalOct ? "1" : "0");
     mathChanged |= ray.program->addDefine("DDGI_SKIP_DIRECTION_NORMALIZE",mOptions.skipDirectionNormalize ? "1" : "0");
     bool tetraChanged = ray.program->addDefine("DDGI_TETRAHEDRAL", mOptions.tetrahedralInterpolation ? "1" : "0");
-    bool changed = ray.program->addDefine("LUMEN_WORLD_CACHE", mOptions.worldCache && !mOptions.sharc ? "1" : "0");
+    bool changed = ray.program->addDefine("LUMEN_WORLD_CACHE", mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya ? "1" : "0");
     changed |= tetraChanged || mathChanged || rasterChanged;
     changed |= ray.program->addDefine("SHARC_CACHE", mOptions.sharc ? "1" : "0");
+    changed |= ray.program->addDefine("KAJIYA_CACHE", mOptions.kajiya ? "1" : "0");
+    changed |= ray.program->addDefine("KAJIYA_DIAGNOSTICS", mOptions.kajiyaDiagnostics ? "1" : "0");
     changed |= ray.program->addDefine("HASH_GRID_COMPACT", mOptions.sharcCompact ? "1" : "0");
     changed |= ray.program->addDefine("SHARC_LOCAL_ONLY_GATHER", mOptions.sharcLocalOnlyGather ? "1" : "0");
     changed |= ray.program->addDefine("COMMON_CACHE_GATHER", mOptions.commonCacheGather ? "1" : "0");
@@ -936,7 +957,8 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
         mpSampleGenerator->bindShaderData(ray.vars->getRootVar());
     }
     auto root = ray.vars->getRootVar();
-    if (mOptions.sharc) bindSharc(root);
+    if (mOptions.kajiya) bindKajiya(root);
+    else if (mOptions.sharc) bindSharc(root);
     else if (mOptions.worldCache) bindWorldCache(root, &ray == &mWorldCacheTrace ? 2u : 0u);
     if (useWrcLookup) bindWrcLookup(root);
     if (useWrcLookup || useScreenCache) root["gFgCacheCounters"] = mpFgCacheCounters;
@@ -1140,7 +1162,8 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
         mpEnvMapSampler = std::make_unique<EnvMapSampler>(mpDevice, EnvMap::create(mpDevice, safeTexture));
     }
     if (mRebuildPrograms) createPrograms();
-    if (mOptions.sharc) prepareSharc(context);
+    if (mOptions.kajiya) prepareKajiya(context);
+    else if (mOptions.sharc) prepareSharc(context);
     else if (mOptions.worldCache) prepareWorldCache(context);
     else
     {
@@ -1150,8 +1173,9 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
         mProbeBatchCount = mOptions.batchProbeUpdates ? std::min(mOptions.probesPerFrame, mOptions.wrapProbeBatches ? total : total - mProbeCursor) : total;
         uploadConstants();
     }
-    if (mOptions.sharc && mOptions.update) updateSharc(context, data);
-    else if (mOptions.worldCache && !mOptions.sharc && (mOptions.update || mWCNeedsFill)) updateWorldCache(context, data);
+    if (mOptions.kajiya && mOptions.update) updateKajiya(context, data);
+    else if (mOptions.sharc && mOptions.update) updateSharc(context, data);
+    else if (mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && (mOptions.update || mWCNeedsFill)) updateWorldCache(context, data);
     if (!mOptions.worldCache && mOptions.update)
     {
         FALCOR_PROFILE(context, "ProbeUpdate");
@@ -1266,6 +1290,7 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
     if (mOptions.rasterProbeUpdate && mOptions.update) mStatus = "Raster cubemap visibility; shared DDGI shading with ray-traced shadows.";
     if (mOptions.worldCache) mStatus = "WorldCache: independent diffuse surface radiance; no DDGI probe updates.";
     if (mOptions.sharc) mStatus = "NVIDIA SHaRC: update, resolve and half/full FG query; no DDGI probes.";
+    if (mOptions.kajiya) mStatus = "Kajiya: native clipmap lifecycle, accessibility, validation, recurrent irradiance; common diffuse FG.";
     ++mFrame;
 }
 
@@ -1289,8 +1314,21 @@ Properties RTXGIDDGI::getStats() const
         stats["sharcStaleAge"] = 60u;
         stats["sharcMaterialDemodulation"] = true;
     }
+    stats["kajiya"] = mOptions.kajiya;
+    stats["kajiyaDiagnosticsEnabled"] = mOptions.kajiya && mOptions.kajiyaDiagnostics;
+    if (mOptions.kajiya && mpKjMeta)
+    {
+        uint32_t c[8] = {}, meta[8] = {};
+        if (mOptions.kajiyaDiagnostics && mpKjStats && mKjDiagnosticsEnabled) mpKjStats->getBlob(c,0,sizeof(c));
+        mpKjMeta->getBlob(meta,0,sizeof(meta));
+        stats["kajiyaUpdates"] = mKjFrames; stats["kajiyaAllocated"] = meta[3]; stats["kajiyaTracingActive"] = meta[0];
+        stats["kajiyaQueries"] = c[0]; stats["kajiyaHits"] = c[1]; stats["kajiyaAllocationFailures"] = c[2];
+        stats["kajiyaNonFinite"] = c[3]; stats["kajiyaReadySummed"] = c[4]; stats["kajiyaAccessibilityRays"] = c[5];
+        stats["kajiyaValidationRays"] = c[6]; stats["kajiyaFreshRays"] = c[7];
+        stats["kajiyaCapacity"] = 65536u; stats["kajiyaCascades"] = 12u;
+    }
     stats["worldCacheUpdates"] = mWorldCacheFrames;
-    if (mOptions.worldCache && !mOptions.sharc && mpWCStats)
+    if (mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && mpWCStats)
     {
         uint32_t counters[4] = {};
         mpWCStats->getBlob(counters, 0, sizeof(counters));
@@ -1425,7 +1463,7 @@ Properties RTXGIDDGI::getStats() const
             }
         }
     }
-    if (mOptions.worldCache && !mOptions.sharc && mpWCLighting && !mWorldCacheReset)
+    if (mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && mpWCLighting && !mWorldCacheReset)
     {
         std::vector<uint32_t> lighting(1u << 20);
         mpWCLighting->getBlob(lighting.data(), 0, lighting.size() * sizeof(uint32_t));
@@ -1458,6 +1496,17 @@ Properties RTXGIDDGI::getStats() const
 
 void RTXGIDDGI::renderUI(Gui::Widgets& widgets)
 {
+    if (mOptions.kajiya)
+    {
+        widgets.text("Kajiya irradiance cache / diffuse common FG");
+        bool linearSH = mOptions.kajiyaLinearSH;
+        if (widgets.checkbox("Linear SH (Messiah)", linearSH))
+        {
+            Properties p; p["kajiyaLinearSH"] = linearSH; setProperties(p);
+        }
+        widgets.tooltip("On: linear cosine-convolved SH. Off: native Geomerics nonlinear reconstruction. Clear screen accumulation after switching.");
+        return;
+    }
     if (mOptions.worldCache) { renderWorldCacheUI(widgets); return; }
     widgets.text("NVIDIA RTXGI-DDGI 1.3.7 | dynamic diffuse GI");
     widgets.text(mStatus);

@@ -3,6 +3,10 @@ include(${PROJECT_SOURCE_DIR}/cmake/sharc.cmake)
 
 add_plugin(RTXGIDDGI)
 target_sources(RTXGIDDGI PRIVATE
+    KajiyaCache.cpp
+    KajiyaCache.slang
+    KajiyaCache.cs.slang
+    KajiyaTrace.slang
     SharcCache.cpp
     SharcCache.slang
     SharcCache.cs.slang
@@ -49,6 +53,7 @@ target_sources(RTXGIDDGI PRIVATE ${FALCOR_RTXGI_DDGI_DIR}/rtxgi-sdk/src/Math.cpp
 # Preserve the SDK's directory layout: its HLSL includes shared C++/HLSL headers
 # through relative paths. Do not rewrite or vendor the third-party sources.
 add_custom_target(RTXGIDDGIShaders
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/external/kajiya/LICENSE-MIT" "${FALCOR_OUTPUT_DIRECTORY}/Kajiya-License-MIT.txt"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${FALCOR_OUTPUT_DIRECTORY}/data/worldcache"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/data/worldcache/ue_vec2_128x128x64.png" "${FALCOR_OUTPUT_DIRECTORY}/data/worldcache/ue_vec2_128x128x64.png"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${FALCOR_SHARC_DIR}/include" "${FALCOR_SHADER_OUTPUT_DIRECTORY}/SHARC"

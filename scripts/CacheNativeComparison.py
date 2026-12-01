@@ -5,12 +5,13 @@ from DDGIAccumulated import render_graph_DDGIAccumulated
 
 
 def render_graph_CacheNativeComparison(backend='wc', compact=True):
-    """Select 'wc' or 'sharc'; compact selects native SHaRC 32/64-bit keys."""
-    if backend not in ('wc', 'sharc'):
+    """Select native 'wc', 'sharc', or 'kajiya'; compact controls SHaRC keys only."""
+    if backend not in ('wc', 'sharc', 'kajiya'):
         raise ValueError(backend)
     g = render_graph_DDGIAccumulated(mode='half', world_cache=True)
     g.getPass('WorldCache').set_properties({
         'worldCache': True,
+        'kajiya': backend == 'kajiya',
         'sharc': backend == 'sharc',
         'sharcCompact': compact,
         'commonCacheGather': True,

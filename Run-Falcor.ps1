@@ -2,7 +2,7 @@ param(
     [string]$Scene = '',
     [ValidateSet('vulkan', 'd3d12')]
     [string]$Device = 'd3d12',
-    [ValidateSet('PathTracer', 'Probe', 'DDGI', 'WorldCache', 'SHaRC', 'SurfelGI')]
+    [ValidateSet('PathTracer', 'Probe', 'DDGI', 'WorldCache', 'SHaRC', 'Kajiya', 'SurfelGI')]
     [string]$Renderer = 'PathTracer',
     [ValidateSet('manual', 'auto', 'bake', 'load')][string]$Mode = 'manual',
     [ValidateRange(1, 65536)][int]$Samples = 2048,
@@ -58,6 +58,7 @@ if (-not $PSBoundParameters.ContainsKey('Scene')) {
     [void]$rendererBox.Items.Add('DDGI')
     [void]$rendererBox.Items.Add('WorldCache')
     [void]$rendererBox.Items.Add('SHaRC')
+    [void]$rendererBox.Items.Add('Kajiya')
     [void]$rendererBox.Items.Add('SurfelGI')
     [void]$rendererBox.Items.Add('PathTracer')
     [void]$rendererBox.Items.Add('Probe')
@@ -100,7 +101,7 @@ if ($Scene -notin $availableScenes) {
     throw "Unknown scene '$Scene'. Available scenes: $($availableScenes -join ', ')."
 }
 
-if ($Renderer -in @('DDGI', 'WorldCache', 'SHaRC', 'SurfelGI')) {
+if ($Renderer -in @('DDGI', 'WorldCache', 'SHaRC', 'Kajiya', 'SurfelGI')) {
     if ($PSBoundParameters.ContainsKey('Device') -and $Device -ne 'd3d12') {
         throw "$Renderer requires D3D12 in this integration. Use -Device d3d12 or omit -Device."
     }

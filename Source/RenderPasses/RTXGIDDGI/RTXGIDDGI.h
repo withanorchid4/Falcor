@@ -30,7 +30,7 @@ public:
     void renderUI(Gui::Widgets& widgets) override;
     void setScene(RenderContext* context, const ref<Scene>& scene) override;
     void onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags) override;
-    void reset() { mResetPending = true; mWorldCacheReset = true; }
+    void reset() { mResetPending = true; mWorldCacheReset = true; mKjReset = true; }
     uint32_t getUpdatedFrames() const { return mUpdatedFrames; }
     const std::string& getStatus() const { return mStatus; }
     Properties getStats() const;
@@ -69,6 +69,9 @@ private:
         bool update = true;
         bool enableGI = true;
         bool worldCache = false;
+        bool kajiya = false; // Native independent irradiance cache; common diffuse FG consumer only.
+        bool kajiyaDiagnostics = false; // Optional cache counters; disabled for normal rendering.
+        bool kajiyaLinearSH = true; // Messiah-style cosine-convolved linear SH; false selects native Geomerics.
         bool sharc = false; // Independent SHaRC backend within the shared world-cache/FG host.
         bool sharcCompact = false; // Native SDK 32-bit hash keys; false preserves the 64-bit baseline.
         bool sharcLocalOnlyGather = false; // Query only the gather hit; cache misses use local emission/direct lighting.
@@ -151,6 +154,17 @@ private:
     uint2 mScreenCachePrevOffset = uint2(0);
     ref<Buffer> mpFgCacheCounters;
 
+    void prepareKajiya(RenderContext* context);
+    void updateKajiya(RenderContext* context, const RenderData& data);
+    void bindKajiya(const ShaderVar& root);
+    RayProgram mKjAccessibility, mKjValidate, mKjTrace;
+    ref<ComputePass> mpKjLifecycle[8];
+    bool mKjDiagnosticsEnabled = false; // Last prepared variant; prevents stale counters on enable.
+    ref<Buffer> mpKjMeta, mpKjGrid[2], mpKjCell, mpKjLife, mpKjPool, mpKjVotes, mpKjActive, mpKjReady;
+    ref<Buffer> mpKjSpatial, mpKjProposal, mpKjSH, mpKjAux, mpKjStats, mpKjOccupancy, mpKjBlockSums;
+    int3 mKjOrigin[12] = {}, mKjScroll[12] = {};
+    uint32_t mKjFrames = 0, mKjGridIndex = 0;
+    bool mKjReset = true;
     void prepareWorldCache(RenderContext* context);
     void prepareSharc(RenderContext* context);
     void bindSharc(const ShaderVar& root);

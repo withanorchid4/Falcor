@@ -61,6 +61,12 @@ import Rendering.Lights.EmissiveUniformSampler;
 import Rendering.Lights.EmissiveLightSamplerInterface;
 import Rendering.Lights.EnvMapSampler;
 
+#ifndef KAJIYA_CACHE
+#define KAJIYA_CACHE 0
+#endif
+#if KAJIYA_CACHE
+#include "KajiyaCache.slang"
+#endif
 #ifndef SHARC_CACHE
 #define SHARC_CACHE 0
 #endif
@@ -570,10 +576,14 @@ bool screenCacheLookup(ShadingData sd, out float3 radiance)
 #if SHARC_CACHE
 #include "SharcTrace.slang"
 #endif
+#if KAJIYA_CACHE
+#include "KajiyaTrace.slang"
+#endif
 
-#if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE)
+#if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE || KAJIYA_CACHE)
 // Screen-only consumer at B. Native training/resolve and their clamp policies
-// are independent of this opt-in policy. A cache hit already includes emission.
+// are independent of this opt-in policy. WC/SH hits already include emission;
+// Kajiya instead combines kjCacheLocal with albedo * incident indirect below.
 float3 commonCacheLocal(ShadingData sd, inout SampleGenerator sg)
 {
     let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
@@ -581,11 +591,23 @@ float3 commonCacheLocal(ShadingData sd, inout SampleGenerator sg)
         evaluateAnalyticDirect(sd, material, true, sg), 0u);
 }
 
-float3 commonCacheConsume(ShadingData sd, inout SampleGenerator sg)
+float3 commonCacheConsume(float3 queryOrigin, ShadingData sd, inout SampleGenerator sg)
 {
+#if KAJIYA_CACHE
+    sd.mtl.setDoubleSided(true);
+#else
     if (!sd.frontFacing && !sd.mtl.isDoubleSided()) return float3(0.f);
+#endif
     float3 cached;
-#if SHARC_CACHE
+#if KAJIYA_CACHE
+    let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
+    let properties = material.getProperties(sd);
+    // Cache lookup uses its own RNG; local lighting consumes analytic then emissive samples.
+    uint rng = kjHash(asuint(sd.posW.x) ^ kjHash(asuint(sd.posW.y)) ^ kjHash(asuint(sd.posW.z)) ^ gKjFrame);
+    bool hit = kjLookup(queryOrigin, sd.posW, properties.guideNormal, 1u, false, rng, cached);
+    if (hit) return finiteRadiance(kjCacheLocal(sd, sg) + properties.diffuseReflectionAlbedo * cached, 0u);
+    return kjCacheLocal(sd, sg);
+#elif SHARC_CACHE
     let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
     let properties = material.getProperties(sd);
     // Raw SDK validity/demodulation only: no segment, footprint or weight gate.
@@ -638,8 +660,8 @@ float3 gatherReflection(ShadingData primary, uint lobes, DDGIVolumeDescGPU volum
     {
         ShadingData sd = loadTriangleSurface(HitInfo(payload.hit), sample.wo);
         if (!validSurface(sd)) return float3(0.f);
-#if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE)
-        radiance = commonCacheConsume(sd, sg);
+#if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE || KAJIYA_CACHE)
+        radiance = commonCacheConsume(primary.posW, sd, sg);
 #elif SHARC_CACHE
         radiance = sharcQueryPath(sd, payload.hitT, sample.weight, sg);
 #elif LUMEN_WORLD_CACHE
@@ -703,7 +725,7 @@ void shadePixel(uint2 pixel, bool gatherOnly)
     bool gatherPixel = !gHalfResolutionGather || (all((pixel & 1u) == gGatherOffset) && all(pixel / 2u < max(gFrameDim / 2u, uint2(1))));
     uint2 gatherOutputPixel = gHalfResolutionGather ? pixel / 2u : pixel;
     DDGIVolumeDescGPU volume = (DDGIVolumeDescGPU)0;
-#if !LUMEN_WORLD_CACHE && !SHARC_CACHE
+#if !LUMEN_WORLD_CACHE && !SHARC_CACHE && !KAJIYA_CACHE
     volume = UnpackDDGIVolumeDescGPU(DDGIVolumes[0]);
 #endif
     float3 direction = primaryRayDirection(pixel);

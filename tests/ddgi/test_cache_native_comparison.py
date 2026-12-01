@@ -38,7 +38,15 @@ class CacheNativeComparisonContract(unittest.TestCase):
         common = shader.split('float3 commonCacheLocal(', 1)[1].split('// One camera-side reflection', 1)[0]
         self.assertEqual(common.count('evaluateAnalyticDirect('), 1)
         self.assertIn('evaluateAnalyticDirect(sd, material, true, sg)', common)
+        # WC/SH retain their single shared fallback. Kajiya owns local NEE
+        # separately because its cache contains incident indirect, not outgoing L.
         self.assertEqual(common.count('return commonCacheLocal(sd, sg);'), 1)
+        wc_sh = common.split('#elif SHARC_CACHE', 1)[1]
+        self.assertIn('return commonCacheLocal(sd, sg);', wc_sh)
+        self.assertNotIn('kjCacheLocal', wc_sh)
+        kajiya = common.split('#if KAJIYA_CACHE', 2)[2].split('#elif SHARC_CACHE', 1)[0]
+        self.assertEqual(kajiya.count('kjCacheLocal(sd, sg)'), 2)
+        self.assertIn('properties.diffuseReflectionAlbedo * cached', kajiya)
         self.assertIn('sharcLookup(sharcHit(', common)
         self.assertIn('wcLookupValid(', common)
         self.assertIn('if (hit) return finiteRadiance(cached, 0u);', common)
@@ -47,8 +55,8 @@ class CacheNativeComparisonContract(unittest.TestCase):
             self.assertNotIn(forbidden, common)
         gather = shader.split('float3 gatherReflection(', 1)[1].split('[shader', 1)[0]
         self.assertEqual(gather.count('TraceRay('), 1)
-        self.assertIn('#if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE)\n'
-                      '        radiance = commonCacheConsume(sd, sg);\n#elif SHARC_CACHE', gather)
+        self.assertIn('#if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE || KAJIYA_CACHE)\n'
+                      '        radiance = commonCacheConsume(primary.posW, sd, sg);\n#elif SHARC_CACHE', gather)
         # Legacy native WC clamp/filter and SHaRC path remain reachable when off.
         self.assertIn('if (gWCFilter != 0u)', gather)
         self.assertIn('radiance = wcClampRadiance(', gather)
@@ -100,7 +108,7 @@ class CacheNativeComparisonContract(unittest.TestCase):
             with patch.dict(sys.modules):
                 sys.modules.pop('DDGIAccumulated', None)
                 factory = runpy.run_path(str(ROOT / 'scripts/CacheNativeComparison.py'))['render_graph_CacheNativeComparison']
-                for backend in ('wc', 'sharc'):
+                for backend in ('wc', 'sharc', 'kajiya'):
                     for compact in (False, True):
                         graph = factory(backend, compact)
                         native = graph.getPass('WorldCache')
@@ -111,6 +119,7 @@ class CacheNativeComparisonContract(unittest.TestCase):
                         for flag in ('gatherSpecular', 'restirGather', 'useRTXDI', 'useWRC', 'wrcScreenCache', 'worldCacheFilter', 'sharcLocalOnlyGather'):
                             self.assertFalse(p[flag])
                         self.assertEqual(p['sharc'], backend == 'sharc')
+                        self.assertEqual(p['kajiya'], backend == 'kajiya')
                         self.assertEqual(p['sharcCompact'], compact)
                         self.assertIn('Reconstruct', graph.passes)
                         self.assertIn('Accumulate', graph.passes)
@@ -118,7 +127,7 @@ class CacheNativeComparisonContract(unittest.TestCase):
                         for key in ('vertices', 'wcVertices', 'screen', 'backend'):
                             self.assertNotIn(key, native.properties)
                 with self.assertRaises(ValueError):
-                    factory('kajiya')
+                    factory('invalid-backend')
 
 
 if __name__ == '__main__':

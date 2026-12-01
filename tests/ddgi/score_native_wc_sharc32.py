@@ -18,7 +18,7 @@ _,_,fp=flip_evaluator.evaluate(ref,ref,'HDR',applyMagma=False,parameters={'ppd':
 def png(x,name):
  v=np.maximum(x*exposure,0);v=np.clip(v*(2.51*v+.03)/(v*(2.43*v+.59)+.14),0,1);v=np.where(v<=.0031308,12.92*v,1.055*v**(1/2.4)-.055);Image.fromarray(np.uint8(v*255+.5)).save(D/(name+'.png'))
 png(ref,'reference');out={'protocol':meta,'reference_spp':65536,'reference_noise_qualified':False,'methods':{}}
-for mode in ['worldcache','sharc']:
+for mode in meta['runs']:
  x=read(D,mode+'-16384');half=read(D,mode+'-8192');n=read(D,mode+'-16384','Visibility.normW');assert np.array_equal(n,normal),'Reference normal mismatch'
  if pos is not None:assert np.array_equal(read(D,mode+'-16384','Visibility.posW'),pos)
  e=mse(x,ref,mask);f=flip_evaluator.evaluate(ref,x,'HDR',applyMagma=False,parameters=fp.copy())[0][:,:,0];fh=flip_evaluator.evaluate(ref,half,'HDR',applyMagma=False,parameters=fp.copy())[0][:,:,0]

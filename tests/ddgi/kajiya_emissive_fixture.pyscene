@@ -1,0 +1,17 @@
+"""Cornell diffuse receivers plus a StandardMaterial emissive red wall."""
+from falcor import *
+from pathlib import Path
+import runpy
+root = Path(__file__).resolve().parents[2]
+runpy.run_path(str(root/'scripts/scenes/cornell_rtxgi.py'))['build_scene'](sceneBuilder)
+for name in ['white', 'green']:
+    old = sceneBuilder.getMaterial(name)
+    material = PBRTDiffuseMaterial(name+'-Lambert')
+    material.baseColor = old.baseColor
+    sceneBuilder.replaceMaterial(old, material)
+# StandardMaterial exposes emission and participates in the light collection.
+light = sceneBuilder.getMaterial('red')
+light.roughness = 1.
+light.metallic = 0.
+light.emissiveColor = float3(4.)
+light.emissiveFactor = 1.

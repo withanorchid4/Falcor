@@ -1,0 +1,83 @@
+<section id="methodology">
+<h2>共同实验框架</h2>
+<p>本实验比较表面光照缓存的更新与查询机制。场景、训练路径、空间尺度和屏幕重建由同一个实验框架提供，因此两种方法接收到的几何与光照输入具有相同来源。独立渲染通道 <code>CacheExperiment</code> 管理这些公共步骤，再通过薄适配器调用缓存算法。薄适配器只转换记录格式、传递参数和调用接口，缓存内部的估计公式与历史处理由各自实现执行。</p>
+<p>阅读流程时，可以跟随一个具体的表面点：训练路径经过该点后，框架会记录它的位置、法线、材质和局部光照；缓存用这些记录更新光照估计。屏幕着色随后从相机可见点 A 发射一条漫反射射线。如果射线命中 B，着色器就查询 B 的缓存，用查询结果估计回到 A 的光。</p>
+<figure class="framework"><div class="scroll"><svg viewBox="0 0 960 780" role="img" aria-label="共同路径记录分别输入World Cache与SHaRC；各自更新后的缓存接入共同FG和重建；独立PT不经过缓存" style="display:block;width:100%;min-width:700px;height:auto;color:var(--fg)">
+<defs><marker id="flow-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker></defs>
+<g fill="var(--surface)" stroke="currentColor" stroke-width="1.2">
+<rect x="210" y="18" width="540" height="64" rx="4"/><rect x="210" y="120" width="540" height="72" rx="4"/>
+<rect x="210" y="230" width="540" height="66" rx="4"/>
+<rect x="45" y="350" width="395" height="98" rx="4"/><rect x="520" y="350" width="395" height="98" rx="4" stroke-dasharray="6 4"/>
+<rect x="45" y="491" width="395" height="80" rx="4"/><rect x="520" y="491" width="395" height="80" rx="4" stroke-dasharray="6 4"/>
+<rect x="210" y="622" width="540" height="62" rx="4"/><rect x="210" y="725" width="540" height="42" rx="4"/>
+</g>
+<g fill="none" stroke="currentColor" stroke-width="1.5" marker-end="url(#flow-arrow)">
+<path d="M480 82V120"/><path d="M480 192V230"/><path d="M360 296V320H242V350"/><path d="M600 296V320H718V350"/>
+<path d="M242 448V491"/><path d="M718 448V491"/><path d="M242 571V598H360V622"/><path d="M718 571V598H600V622"/><path d="M480 684V725"/>
+</g>
+<g fill="currentColor" text-anchor="middle" font-family="Segoe UI,Microsoft YaHei,sans-serif" font-size="16">
+<text x="480" y="44">共同场景 / 相机 / GBuffer / 方向光 50</text><text x="480" y="67" font-size="13">同一材质与可见性桥接；纯漫反射；环境光关闭</text>
+<text x="480" y="147">公共训练路径生成器（不查询任何缓存）</text><text x="480" y="172" font-size="13">每 8×8 像素一个起点；3 个训练顶点＋终点；无 RR</text>
+<text x="480" y="257">只读路径记录：位置 / 法线 / 距离 / 反照率 / 局部光</text><text x="480" y="280" font-size="13">同一帧输入供给相同，不要求两算法消费相同长度</text>
+<text x="242" y="377">World Cache 薄适配器</text><text x="242" y="402" font-size="13">读取下一跳历史缓存 → 累加当前顶点估计</text><text x="242" y="426" font-size="13">复用原地 Update：历史混合 / 空间父层继承 / 淘汰</text>
+<text x="718" y="377">SHaRC SDK 薄适配器</text><text x="718" y="402" font-size="13">UpdateHit / SetThroughput / UpdateMiss</text><text x="718" y="426" font-size="13">原生重采样与路径传播 → ResolveEntry</text>
+<text x="242" y="518">World Cache 查询</text><text x="242" y="543" font-size="13">key 有效 → 返回缓存；否则局部光保底</text>
+<text x="718" y="518">SHaRC 查询</text><text x="718" y="543" font-size="13">segment / footprint / SDK 有效 → 缓存；否则局部光</text>
+<text x="480" y="647">共同 Half FG：从可见点 A 发一条射线到 B</text><text x="480" y="672" font-size="13">分别在 B 调用上方查询；失败均只算直接光＋自发光，不续追</text>
+<text x="480" y="752">相同去反照率 / 重建 / 还原材质 / 屏幕累积 → 与独立 PT 比较</text>
+</g></svg></div><figcaption>图 1：箭头表示训练数据和缓存结果的依赖关系，不表示两分支同时执行。正式屏幕实验每次只运行一个后端；两个运行在相同帧号与设置下重放同一公共生成逻辑。独立 PT 仅共享场景与相机，不经过训练、缓存或 FG。</figcaption></figure>
+<h3>公共输入与屏幕着色</h3>
+<ol>
+<li><strong>先生成记录，再运行缓存。</strong>公共生成器不读取任一缓存。每个顶点存为 64 B 记录：位置与命中类型、朝向几何法线与入射段距离、材质反照率与继续标记、未经路径 throughput 加权的直接出射光＋自发光。后端不能反过来改变已生成的几何路径。失效表面、真正 miss、拒绝继续方向分别表达，避免把吸收误当成天空。</li>
+<li><strong>输入预算相同，处理方式不强制相同。</strong>两边都包含可见表面起点，供给最多 3 个训练顶点及一个终点记录。屏幕模式分两次运行，通过相同帧号、随机种子、场景和公共生成代码复现输入，不是跨进程共享一块显存。SHaRC 可在消费时提前结束，因此“同一记录供给”不等于“同一有效样本数”。</li>
+<li><strong>直接光由共同函数计算。</strong>在表面选择解析光源，做阴影可见性测试，以 Lambert BRDF×余弦计算贡献；本轮只有强度 50 的方向光。局部项加上当前表面自发光，不显式采样其他发光三角形。本实验不支持环境光，避免两套天空适配混入结果。</li>
+<li><strong>屏幕 FG 和重建共用。</strong>同一 GBuffer、主表面法线修正策略、半分辨率起始像素和漫反射采样种子，从 A 追踪到 B。B 的缓存返回总出射光；若不可用，两边都只计算 B 的局部项。随后使用相同材质权重、去反照率、深度/法线引导重建及全分辨率反照率还原。主表面 A 的局部光由共同 primary 阶段单独计算，不再在 B 的结果之外重复加一次 B 的直接光。</li>
+</ol>
+<h3>控制变量与保留差异</h3>
+<div class="scroll"><table><thead><tr><th>项目</th><th>本轮控制方式</th><th>不能据此声称什么</th></tr></thead><tbody>
+<tr><td>场景与光输运桥接</td><td>同一 Falcor 几何、Lambert 材质、alpha 可见性、相机及方向光 50</td><td>不代表 UE 与 NVIDIA 原程序的材质/光源接口完全一致</td></tr>
+<tr><td>训练路径供给</td><td>同一公共生成器、3 顶点＋终点、无 RR、输入截断关闭</td><td>不强制同一消费前缀、同一终端估计器或同一接受样本数</td></tr>
+<tr><td>空间分辨率</td><td>最细格宽 0.128 m；首次变粗距离 5.12 m；二倍层级</td><td>不等于法线分区、键身份、边界舍入和有限键域完全相同</td></tr>
+<tr><td>空间参数映射</td><td>SHaRC sceneScale=R/(2w₀)，levelBias=1−log₂(R/2)，其 level 1 对应 WC level 0；验证 2R/w₀ 为合法整数</td><td>对齐名义格宽与距离分界，不宣称所有 GPU 边界点逐位一致</td></tr>
+<tr><td>容量与时间参数</td><td>各 2²⁰ 槽，history=16、stale=64</td><td>不等内存，也不等历史核与实际响应速度</td></tr>
+<tr><td>屏幕消费</td><td>同一 A→B 射线、同一局部保底、无 miss 续追</td><td>不强制相同查询有效率：SHaRC 仍有 segment/footprint 门控</td></tr>
+<tr><td>评价与显示</td><td>同一 PT、mask、曝光、FLIP 参数、重建与累积设置</td><td>不能消除 PT 噪声、单场景局限或开发实现开销</td></tr>
+</tbody></table></div>
+<h3>核心区别一：当前顶点的间接光从哪里来？</h3>
+<p>设局部出射项 <code>Dᵢ = 直接光ᵢ + 自发光ᵢ</code>，余弦采样下漫反射继续权重为 <code>ρᵢ</code>，拒绝继续时权重为零。两边的目标都是缓存表面总漫反射出射光，但构造更新样本的方法不同。</p>
+<div class="maps"><article><h4>World Cache：下一跳历史值的 bootstrap</h4><pre>当前记录 i：
+样本ᵢ = Dᵢ + ρᵢ × 下一跳的历史 Lighting
+                 ↓
+同格多次命中 → 固定点 Accumulation
+                 ↓
+Update 混合时间历史 / 空间父层历史
+                 ↓
+写回 Lighting，清空本帧累加</pre><p>本帧记录提供当前位置和局部项，长路径的间接贡献通过下一跳缓存的历史估计逐步传播。普通下一顶点已分配但历史为黑时，可用该点局部光 bootstrap；末端表面仅使用已有缓存，不沿用这个直接光保底。空间父子指同一位置附近不同粗细层级的格子，不是路径上的相邻顶点。</p></article>
+<article><h4>SHaRC：SDK 管理的路径传播与重采样</h4><pre>UpdateHit(当前位置、局部项、随机数)
+                 ↓
+SDK 管理已有路径状态与重采样
+                 ↓
+SetThroughput(本段漫反射权重)
+                 ↓
+后续顶点 / miss 的贡献传播到缓存
+                 ↓
+Resolve 按样本统计与历史状态融合</pre><p>适配器按路径顺序调用原生接口，不替换其内部传播公式。<code>UpdateHit=false</code> 即停止消费，可能来自重采样决策或分配失败；不能把停止数当成碰撞数。额外终点表面不提交为训练 hit；真正 miss 则交给 <code>UpdateMiss</code>。终端处理与 WC 不完全等价，属于本实验保留的估计器差异。</p></article></div>
+<h3>缓存表示、历史与查询资格</h3>
+<p>材质 demodulation 指在缓存时除去选定的材质反照率因子，并在查询时恢复该因子。这样，同一格中颜色不同的表面可以共享经过材质归一化的光照估计。SHaRC 在本轮启用了这一机制；具体设置与其余保留项列在下表中。</p>
+<div class="scroll"><table><thead><tr><th>保留项</th><th>World Cache</th><th>SHaRC compact</th><th>可能影响</th></tr></thead><tbody>
+<tr><td>键与法线分桶</td><td>32 位紧凑键；6 个主轴面法线桶</td><td>原生 32 位 compact 键；8 个法线八分区</td><td>哪些不同表面被合并，以及方向分区边界</td></tr>
+<tr><td>哈希探测</td><td>4 槽探测窗口</td><td>SDK 16 槽探测窗口</td><td>分配成功率、访问成本；槽数相同不保证同样冲突</td></tr>
+<tr><td>材质 demodulation</td><td>此实现直接缓存总漫反射出射光，不采用 SHaRC 式材质 demodulation</td><td>启用 SDK 材质 demodulation，查询时恢复</td><td>颜色/反照率变化对共享格内估计的影响</td></tr>
+<tr><td>时间与跨层历史</td><td>原地 Update、历史权重、空间父层继承</td><td>SDK 样本数加权历史、相邻层处理、stale 管理</td><td>偏差、方差、冷启动和灯变响应；history=16 并不使之等价</td></tr>
+<tr><td>数值表示</td><td>固定点累加、R11G11B10 Lighting、紧凑状态；26 MiB</td><td>SDK 累加与 packed resolved 数据；36 MiB</td><td>量化、动态范围和带宽；本轮不是等显存测试</td></tr>
+<tr><td>查询资格</td><td>key 存在即视为有效缓存</td><td>射线段长与 footprint 大于格子尺度，并通过 SDK 样本有效性检查</td><td>有记录也未必使用；相同失败处理不等于相同缓存覆盖率</td></tr>
+</tbody></table></div>
+<h3>FG 查询与局部光保底</h3>
+<p>缓存查询使用位置、层级与法线分区生成键（key），再用键查找对应的光照记录。本轮 FG 在 B 处查询一次缓存，失败后返回局部光，并结束这条路径。SHaRC 的查询资格会筛掉距离太近或射线覆盖范围太小的样本：代码要求 <code>segment &gt; cell×√3</code>、漫反射 footprint 大于格宽，并由 SDK 接受缓存值；任一步失败都返回 B 的直接光＋自发光。两边都没有 B→C 续追。B 的直接光经过 A 反射，对 A 已经属于一跳间接光；省掉的是 B 更深处的间接项，而不是把 A 的所有间接光清零。</p>
+<p>本轮使用纯漫反射 footprint 参数 0.99；没有镜面或 delta 路径的 footprint 对齐问题。命中缓存时直接返回其总出射光，不再重复计算局部项。没有把 raw 查询银行的无门控结果拿来替代最终屏幕估计。</p>
+<h3>结果归因与计时范围</h3>
+<p>最终屏幕误差同时包含更新传播、历史融合、材质归一化、数值量化、哈希分配及查询资格的贡献。例如，SHaRC 在 B 处拒绝使用缓存时会返回局部光，这会减少该点返回的多跳间接光。即使两边采用相同的失败处理，查询资格也会改变最终图像。要分离这项贡献，可以单独改变查询资格，并固定其余设置。</p>
+<p>Half FG 的计时包含射线追踪、命中表面着色、缓存查询及失败后的直接光阴影测试。训练分项包含适配器回放和 Resolve，也就是将本帧累加结果融合到历史缓存的步骤。当前实现中的诊断原子操作和较宽的资源绑定也计入测量。因此报告用完整阶段的名称标注耗时。</p>
+<p>本轮采用共同可见表面起点、公共路径生成和局部光保底，比较对象是这套实验框架内的缓存估计器。上轮使用点光源，而且允许 SHaRC 在缓存不可用时继续追踪。由于本轮同时修改了照明与失败处理，两轮 MSE 差距的变化包含这两项改动的共同作用。</p>
+<details><summary>实现核对入口与证据边界</summary><p>公共输入：<code>CacheExperimentPaths.rt.slang</code> / <code>CacheExperimentRecords.slang</code>；薄适配：<code>CacheExperimentAdapters.cs.slang</code>；屏幕消费：<code>CacheExperimentScreen.rt.slang</code>；调度与资源：<code>CacheExperiment.cpp</code>；重建图：<code>scripts/CacheExperimentScreen.py</code>。文件均可在本轮 snapshot 中核对。CPU 空间映射契约测试、先前小规模 raw 双后端查询诊断，以及本轮输入哈希复验提供分层证据，但不能代替全场景逐点等价证明。本轮屏幕模式并未执行 raw 查询银行的全量空间一致性验证，因此统计中的零 mismatch 不能当作该验证已经通过。</p></details>
+</section>

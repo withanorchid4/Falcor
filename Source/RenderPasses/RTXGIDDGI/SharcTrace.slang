@@ -6,6 +6,22 @@ float sharcLuminance(float3 value) { return dot(value,float3(.2126f,.7152f,.0722
 // The common FG has already shaded/sampled camera vertex 0. Continue at vertex 1.
 float3 sharcQueryPath(ShadingData sd, float segmentLength, float3 primaryWeight, inout SampleGenerator sg)
 {
+#if SHARC_LOCAL_ONLY_GATHER
+    // Shade only the gather hit (B), without a throughput cutoff or continuation.
+    if (!validSurface(sd) || (!sd.frontFacing && !sd.mtl.isDoubleSided())) return float3(0.f);
+    float3 n = sd.getOrientedFaceNormal(), cached;
+    let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
+    let properties = material.getProperties(sd);
+    SharcHitData hitData = sharcHit(sd.posW,n,properties.diffuseReflectionAlbedo);
+    SharcParameters params = sharcParameters();
+    float cell = HashGridGetVoxelSize(HashGridGetLevel(sd.posW, params.hashGridParameters), params.hashGridParameters);
+    // Keep the native SDK segment and preceding Lambert footprint tests.
+    float alpha = .99f * .99f;
+    float footprint = segmentLength * sqrt(.5f * alpha * alpha / (1.f - alpha * alpha));
+    if (segmentLength > cell * sqrt(3.f) && footprint > cell && sharcLookup(hitData,cached))
+        return finiteRadiance(cached,0u);
+    return finiteRadiance(finiteRadiance(properties.emission,0u) + evaluateAnalyticDirect(sd,material,true,sg),0u);
+#else
     float3 result = float3(0.f), weight = float3(1.f);
     if (sharcLuminance(primaryWeight) < .01f) return result;
     for (uint bounce = 1; bounce < gSharcBounces; ++bounce)
@@ -46,6 +62,7 @@ float3 sharcQueryPath(ShadingData sd, float segmentLength, float3 primaryWeight,
         sd = loadTriangleSurface(HitInfo(hit.hit),ray.Direction);
     }
     return finiteRadiance(result,0u);
+#endif
 }
 
 [shader("raygeneration")]

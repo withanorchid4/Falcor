@@ -79,7 +79,9 @@ void traceWRC()
     hit.cell = quantizable ? int3(cell) : int3(0);
     hit.valid = quantizable && hit.shaderBucket < gWrcTypeCount ? 1u : 2u;
     gWrcHits[linearRayID] = hit;
-    InterlockedAdd(gWrcCounters[0], 1u);
+    WRC_COUNT(0, 1u);
+#if !WRC_FAST_PATH
     InterlockedMax(gWrcCounters[9], 1u << level);
-    if (level > 0u) InterlockedAdd(gWrcCounters[10], 1u);
+    if (level > 0u) WRC_COUNT(10, 1u);
+#endif
 }

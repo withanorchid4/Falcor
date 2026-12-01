@@ -70,6 +70,9 @@ private:
         bool enableGI = true;
         bool worldCache = false;
         bool sharc = false; // Independent SHaRC backend within the shared world-cache/FG host.
+        bool sharcCompact = false; // Native SDK 32-bit hash keys; false preserves the 64-bit baseline.
+        bool sharcLocalOnlyGather = false; // Query only the gather hit; cache misses use local emission/direct lighting.
+        bool commonCacheGather = true; // Native WC/SHaRC updates, shared raw B lookup/local fallback; no continuation.
         float sharcSceneScale = 20.f;
         uint32_t worldCacheDownsample = 8, worldCacheBounces = 3, worldCacheHistory = 16;
         float worldCacheDensity = 20.f, worldCacheMaxIntensity = 40.f;
@@ -108,11 +111,14 @@ private:
         uint32_t wrcStressMode = 0; // Experiment: 0 off, 1 common loop, 2 distinct loops per type.
         uint32_t wrcStressIterations = 0;
         bool wrcStressStats = false; // Wave diagnostics; disable during GPU timing.
+        bool wrcFastPath = false; // Opt-in compact batch dispatch without per-ray diagnostic atomics; false preserves diagnostic tests.
         float wrcCellSize = 0.25f;   // Base cell width in world units (idTech 8: 25 cm).
         float wrcLodDistance = 8.f;  // World units; must stay below 64 cells for 8-bit wrapped keys.
         uint32_t wrcMaxLod = 64;
         uint32_t wrcProbeLimit = 16;
         uint32_t wrcTableSize = 262144; // Sponza fills ~51k slots per update; keep load below ~25%.
+        bool wrcPersistentCache = false; // Stable entries with staggered expiration (A/B opt-in).
+        uint32_t wrcPersistentMaxAge = 8; // Key-dependent lifetime in probe updates, 0..N-1.
         uint32_t wrcMaxAge = 0;
         uint32_t wrcShadeSamples = 1;
         bool wrcBypassSharing = false; // Validation: split dispatches with original per-ray shading.
@@ -128,7 +134,7 @@ private:
         ref<RtProgramVars> vars;
     } mTrace, mRender, mHalfGather;
     RayProgram mWrcTrace;
-    ref<ComputePass> mpWrcBuild, mpWrcPrepare, mpWrcShade, mpWrcGather;
+    ref<ComputePass> mpWrcBuild, mpWrcPrepare, mpWrcShade, mpWrcGather, mpWrcMaintain;
     uint32_t mWrcTypeCount = 0;
     uint32_t getWrcDispatchCount() const { return mOptions.wrcGroupByMaterial ? mWrcTypeCount : 1u; }
     // WRC exists only for DDGI + (non-ReSTIR) final gather; setProperties enforces it.

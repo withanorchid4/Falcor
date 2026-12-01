@@ -3,15 +3,53 @@
 #define DDGI_INLINE_SHADOW 1
 #include "WorldRadianceCache.slang"
 
+// Persistent keys/radiance stay immutable during buildWRC. Owners refer only to
+// this update's hit buffer; never dereference an old representative after it is overwritten.
+[numthreads(64, 1, 1)]
+void maintainWRC(uint3 id : SV_DispatchThreadID)
+{
+    uint slot = id.x;
+    if (slot >= gWrcTableSize) return;
+    WrcKey key = gWrcKeys[slot];
+    uint last = gWrcLastUpdate[slot];
+    bool keep = key.valid != 0u && last != 0u && gWrcFrame >= last &&
+        gWrcFrame - last <= wrcLifetime(key.key) && all(isfinite(gWrcRadiance[slot].rgb));
+    // Preserve the old path's fast DDGI bootstrap; later updates may share history.
+    keep = keep && gWrcFrame > 32u;
+    // Aggregate diagnostic counts per wave instead of contending once per slot.
+    uint retained = WaveActiveCountBits(keep);
+    uint expired = WaveActiveCountBits(!keep && key.valid != 0u);
+    if (WaveIsFirstLane())
+    {
+        InterlockedAdd(gWrcCounters[16], retained);
+        InterlockedAdd(gWrcCounters[17], expired);
+    }
+    gWrcOwners[slot] = keep ? kWrcRetainedOwner : kWrcNoOwner;
+    if (!keep)
+    {
+        key.valid = 0u;
+        gWrcKeys[slot] = key;
+        gWrcLastUpdate[slot] = 0u;
+    }
+}
+
 [numthreads(64, 1, 1)]
 void buildWRC(uint3 dispatchThreadID : SV_DispatchThreadID)
 {
     uint rayID = dispatchThreadID.x + dispatchThreadID.y * (65535u * 64u);
+#if WRC_FAST_PATH
+    DDGIVolumeDescGPU batchVolume = UnpackDDGIVolumeDescGPU(DDGIVolumes[0]);
+    uint raysPerProbe = uint(batchVolume.probeNumRays);
+    if (rayID >= gProbeBatchCount * raysPerProbe) return;
+    uint totalProbes = uint(batchVolume.probeCounts.x * batchVolume.probeCounts.y * batchVolume.probeCounts.z);
+    rayID = ((gProbeBatchStart + rayID / raysPerProbe) % totalProbes) * raysPerProbe + rayID % raysPerProbe;
+#else
     if (rayID >= gWrcRayCount) return;
     uint batchProbe = rayID / uint(UnpackDDGIVolumeDescGPU(DDGIVolumes[0]).probeNumRays);
     uint3 batchCounts = uint3(UnpackDDGIVolumeDescGPU(DDGIVolumes[0]).probeCounts);
     uint batchTotal = batchCounts.x * batchCounts.y * batchCounts.z;
     if ((batchProbe + batchTotal - gProbeBatchStart) % batchTotal >= gProbeBatchCount) return;
+#endif
     gWrcRaySlots[rayID] = kWrcNoOwner;
     WrcHit hit = gWrcHits[rayID];
     if (hit.valid != 1u || gWrcBypassSharing != 0u) return;
@@ -19,9 +57,33 @@ void buildWRC(uint3 dispatchThreadID : SV_DispatchThreadID)
     uint firstSlot = wrcSlot(key.key);
     uint limit = min(gWrcProbeLimit, gWrcTableSize);
     uint steps = 0u;
+    if (gWrcPersistentCache != 0u)
+    {
+        // Search the complete window BEFORE claiming a hole. Otherwise deletions
+        // could create duplicate keys ahead of surviving entries in the same chain.
+        for (uint probe = 0u; probe < limit; ++probe)
+        {
+            uint slot = wrcWrapSlot(firstSlot + probe);
+            WrcKey stored = gWrcKeys[slot];
+            ++steps;
+            if (stored.valid != 0u && wrcSameKey(key, stored))
+            {
+                uint previous;
+                InterlockedCompareExchange(gWrcOwners[slot], kWrcRetainedOwner, rayID, previous);
+                if (previous == kWrcRetainedOwner)
+                {
+                    WRC_COUNT(1, 1u);
+                    WRC_COUNT(5, 1u);
+                }
+                gWrcRaySlots[rayID] = slot;
+                WRC_COUNT(7, steps);
+                return; // Existing entries are not added to the shading queue.
+            }
+        }
+    }
     for (uint probe = 0u; probe < limit; ++probe)
     {
-        uint slot = (firstSlot + probe) % gWrcTableSize;
+        uint slot = wrcWrapSlot(firstSlot + probe);
         uint owner;
         InterlockedCompareExchange(gWrcOwners[slot], kWrcNoOwner, rayID, owner);
         ++steps;
@@ -34,21 +96,21 @@ void buildWRC(uint3 dispatchThreadID : SV_DispatchThreadID)
             InterlockedAdd(gWrcActiveCounts[listBucket], 1u, activeIndex);
             gWrcActiveSlots[listBucket * gWrcTableSize + activeIndex] = slot;
             gWrcRaySlots[rayID] = slot;
-            InterlockedAdd(gWrcCounters[1], 1u);
-            InterlockedAdd(gWrcCounters[7], steps);
+            WRC_COUNT(1, 1u);
+            WRC_COUNT(7, steps);
             return;
         }
-        if (wrcSameKey(key, wrcKey(gWrcHits[owner])))
+        if (owner < gWrcRayCount && wrcSameKey(key, wrcKey(gWrcHits[owner])))
         {
             gWrcRaySlots[rayID] = slot;
-            InterlockedAdd(gWrcCounters[7], steps);
+            WRC_COUNT(7, steps);
             return;
         }
     }
     // Engineering adaptation: bounded-probe exhaustion falls back to original
     // per-ray shading to preserve energy, rather than discarding the sample.
-    InterlockedAdd(gWrcCounters[7], steps);
-    InterlockedAdd(gWrcCounters[8], 1u);
+    WRC_COUNT(7, steps);
+    WRC_COUNT(8, 1u);
 }
 
 [numthreads(1, 1, 1)]
@@ -79,7 +141,7 @@ void shadeWRC(uint3 dispatchThreadID : SV_DispatchThreadID)
     WrcKey key = wrcKey(hit);
     uint lastUpdate = gWrcLastUpdate[slot];
     bool reuse = false;
-    if (gWrcFrame > 32u && gWrcMaxAge > 0u && lastUpdate != 0u &&
+    if (gWrcPersistentCache == 0u && gWrcFrame > 32u && gWrcMaxAge > 0u && lastUpdate != 0u &&
         gWrcFrame >= lastUpdate && gWrcFrame - lastUpdate <= gWrcMaxAge)
     {
         if (wrcSameKey(key, gWrcKeys[slot]))
@@ -91,7 +153,7 @@ void shadeWRC(uint3 dispatchThreadID : SV_DispatchThreadID)
     if (reuse)
     {
         // Reading an entry must not extend the timestamp of its last shading.
-        InterlockedAdd(gWrcCounters[5], 1u);
+        WRC_COUNT(5, 1u);
         return;
     }
     DDGIVolumeDescGPU volume = UnpackDDGIVolumeDescGPU(DDGIVolumes[0]);
@@ -117,18 +179,26 @@ void shadeWRC(uint3 dispatchThreadID : SV_DispatchThreadID)
     }
     gWrcKeys[slot] = key;
     gWrcLastUpdate[slot] = gWrcFrame;
-    InterlockedAdd(gWrcCounters[2], 1u);
+    WRC_COUNT(2, 1u);
 }
 
 [numthreads(64, 1, 1)]
 void gatherWRC(uint3 dispatchThreadID : SV_DispatchThreadID)
 {
     uint rayID = dispatchThreadID.x + dispatchThreadID.y * (65535u * 64u);
+#if WRC_FAST_PATH
+    DDGIVolumeDescGPU batchVolume = UnpackDDGIVolumeDescGPU(DDGIVolumes[0]);
+    uint raysPerProbe = uint(batchVolume.probeNumRays);
+    if (rayID >= gProbeBatchCount * raysPerProbe) return;
+    uint totalProbes = uint(batchVolume.probeCounts.x * batchVolume.probeCounts.y * batchVolume.probeCounts.z);
+    rayID = ((gProbeBatchStart + rayID / raysPerProbe) % totalProbes) * raysPerProbe + rayID % raysPerProbe;
+#else
     if (rayID >= gWrcRayCount) return;
     uint batchProbe = rayID / uint(UnpackDDGIVolumeDescGPU(DDGIVolumes[0]).probeNumRays);
     uint3 batchCounts = uint3(UnpackDDGIVolumeDescGPU(DDGIVolumes[0]).probeCounts);
     uint batchTotal = batchCounts.x * batchCounts.y * batchCounts.z;
     if ((batchProbe + batchTotal - gProbeBatchStart) % batchTotal >= gProbeBatchCount) return;
+#endif
     WrcHit hit = gWrcHits[rayID];
     if (hit.valid == 0u) return;
     DDGIVolumeDescGPU volume = UnpackDDGIVolumeDescGPU(DDGIVolumes[0]);
@@ -148,11 +218,13 @@ void gatherWRC(uint3 dispatchThreadID : SV_DispatchThreadID)
     }
     if (served)
     {
-        InterlockedAdd(gWrcCounters[3], 1u);
+#if !WRC_FAST_PATH
+        WRC_COUNT(3, 1u);
         TriangleHit triangle = HitInfo(wrcUnpackHit(hit)).getTriangleHit();
         TriangleHit ownerTriangle = HitInfo(wrcUnpackHit(gWrcHits[owner])).getTriangleHit();
         if (triangle.instanceID.index != ownerTriangle.instanceID.index || triangle.primitiveIndex != ownerTriangle.primitiveIndex)
-            InterlockedAdd(gWrcCounters[11], 1u);
+            WRC_COUNT(11, 1u);
+#endif
     }
     else
     {
@@ -162,7 +234,7 @@ void gatherWRC(uint3 dispatchThreadID : SV_DispatchThreadID)
 #if WRC_STRESS_ENABLED
         InterlockedXor(gWrcCounters[14], stressChecksum);
 #endif
-        InterlockedAdd(gWrcCounters[4], 1u);
+        WRC_COUNT(4, 1u);
     }
     uint rayIndex, probeIndex;
     wrcRayIndices(rayID, volume, rayIndex, probeIndex);

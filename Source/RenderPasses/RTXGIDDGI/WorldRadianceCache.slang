@@ -9,6 +9,15 @@
 #ifndef WRC_FINAL_GATHER_ONLY
 #define WRC_FINAL_GATHER_ONLY 0
 #endif
+#ifndef WRC_FAST_PATH
+#define WRC_FAST_PATH 0
+#endif
+// These counters are observational, never used for scheduling or radiance.
+#if WRC_FAST_PATH
+#define WRC_COUNT(index, value)
+#else
+#define WRC_COUNT(index, value) InterlockedAdd(gWrcCounters[index], value)
+#endif
 #if !WRC_FINAL_GATHER_ONLY
 #include "RTXGIDDGI.rt.slang"
 #include "WorldRadianceCacheStress.slang"
@@ -34,6 +43,9 @@ cbuffer WrcCB
     uint gWrcStressStats;
     float3 gWrcCamera;      // Camera position used for the distance level, fixed per frame.
     uint gWrcPadding;
+    uint gWrcPersistentCache;
+    uint gWrcPersistentMaxAge;
+    uint2 gWrcPersistentPadding;
 }
 
 // Host strides are exactly 64 and 32 bytes. A fixed uint4 accommodates both
@@ -56,7 +68,7 @@ struct WrcKey
 {
     uint key;
     uint level;
-    int3 cell;      // Unwrapped cell coordinate at this level, for visualization only.
+    int3 cell;      // Unwrapped coordinate: visualization and persistent-key alias rejection.
     uint valid;
     uint padding0;
     uint padding1;
@@ -78,6 +90,7 @@ StructuredBuffer<uint> gWrcTypeMap;
 // 8 exhausted rays, 9 maximum LOD, 10 coarse-LOD rays, 11 cross-geometry rays.
 // Optional diagnostics: 12 wave type sum, 13 wave count, 14 checksum XOR,
 // 15 stressed entries. These exclude gather fallback invocations.
+// 16 surviving resident entries, 17 expired entries (persistent mode only).
 RWStructuredBuffer<uint> gWrcCounters;
 #else
 // Final gather reads the cache produced by the latest probe update. Entries are
@@ -88,6 +101,9 @@ StructuredBuffer<uint> gWrcLastUpdate;
 #endif
 
 static const uint kWrcNoOwner = 0xffffffffu;
+// Reserved owner value for an immutable surviving entry, before any current ray references it.
+static const uint kWrcRetainedOwner = 0xfffffffeu;
+
 static const uint kWrcMaxLevel = 31u; // 5 key bits
 
 uint wrcMix(uint value)
@@ -99,6 +115,10 @@ uint wrcMix(uint value)
     value ^= value >> 16;
     return value;
 }
+
+// DOOM's per-key expiration spreads refreshes instead of expiring all entries together.
+// Use the same hashed value that seeds our slot, without changing the existing key format.
+uint wrcLifetime(uint key) { return wrcMix(key) % max(gWrcPersistentMaxAge, 1u); }
 
 // Distance level as in idTech 8: lod = exp2(floor(log2(1 + d / LOD_DIST))).
 uint wrcLevel(float3 position)
@@ -137,9 +157,19 @@ uint wrcKeyOf(float3 position, float3 normal, out uint level)
     return wrcPackKey(wrcCell(position, level), level, wrcFace(normal));
 }
 
+uint wrcWrapSlot(uint value)
+{
+#if WRC_FAST_PATH
+    // Host validates a power-of-two table size. Avoid runtime integer division.
+    return value & (gWrcTableSize - 1u);
+#else
+    return value % gWrcTableSize;
+#endif
+}
+
 uint wrcSlot(uint key)
 {
-    return wrcMix(key) % gWrcTableSize;
+    return wrcWrapSlot(wrcMix(key));
 }
 
 // Resolve a world-space point through the occupied slots of the latest update.
@@ -154,14 +184,19 @@ bool wrcLookup(float3 position, float3 normal, out float3 radiance)
     uint limit = min(gWrcProbeLimit, gWrcTableSize);
     for (uint probe = 0u; probe < limit; ++probe)
     {
-        uint slot = (firstSlot + probe) % gWrcTableSize;
+        uint slot = wrcWrapSlot(firstSlot + probe);
         WrcKey stored = gWrcKeys[slot];
-        if (stored.valid == 0u) return false; // Never written since the last reset.
-        if (stored.key == key && stored.level == level)
+        if (stored.valid == 0u)
+        {
+            if (gWrcPersistentCache != 0u) continue; // Expiration leaves holes before surviving collision entries.
+            return false;
+        }
+        if (stored.key == key && stored.level == level &&
+            (gWrcPersistentCache == 0u || all(stored.cell == wrcCell(position, level))))
         {
             // Only entries shaded by the latest update (or reused within max age).
             uint lastUpdate = gWrcLastUpdate[slot];
-            if (lastUpdate == 0u || gWrcFrame < lastUpdate || gWrcFrame - lastUpdate > gWrcMaxAge) return false;
+            if (lastUpdate == 0u || gWrcFrame < lastUpdate || gWrcFrame - lastUpdate > (gWrcPersistentCache != 0u ? wrcLifetime(key) : gWrcMaxAge)) return false;
             radiance = gWrcRadiance[slot].rgb;
             return all(isfinite(radiance));
         }
@@ -182,7 +217,10 @@ WrcKey wrcKey(WrcHit hit)
 
 bool wrcSameKey(WrcKey a, WrcKey b)
 {
-    return a.key == b.key && a.level == b.level;
+    // The 8-bit wrapped key alone is insufficient across camera teleports:
+    // retained entries may originate from a different 256-cell period.
+    return a.key == b.key && a.level == b.level &&
+        (gWrcPersistentCache == 0u || all(a.cell == b.cell));
 }
 
 PackedHitInfo wrcUnpackHit(WrcHit hit)

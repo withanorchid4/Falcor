@@ -75,6 +75,9 @@ Properties RTXGIDDGI::getProperties() const
     Properties p;
     p["worldCache"] = mOptions.worldCache;
     p["sharc"] = mOptions.sharc;
+    p["sharcCompact"] = mOptions.sharcCompact;
+    p["sharcLocalOnlyGather"] = mOptions.sharcLocalOnlyGather;
+    p["commonCacheGather"] = mOptions.commonCacheGather;
     p["sharcSceneScale"] = mOptions.sharcSceneScale;
     p["hoistNormalOct"] = mOptions.hoistNormalOct;
     p["skipDirectionNormalize"] = mOptions.skipDirectionNormalize;
@@ -141,11 +144,14 @@ Properties RTXGIDDGI::getProperties() const
     p["wrcStressMode"] = mOptions.wrcStressMode;
     p["wrcStressIterations"] = mOptions.wrcStressIterations;
     p["wrcStressStats"] = mOptions.wrcStressStats;
+    p["wrcFastPath"] = mOptions.wrcFastPath;
     p["wrcCellSize"] = mOptions.wrcCellSize;
     p["wrcLodDistance"] = mOptions.wrcLodDistance;
     p["wrcMaxLod"] = mOptions.wrcMaxLod;
     p["wrcProbeLimit"] = mOptions.wrcProbeLimit;
     p["wrcTableSize"] = mOptions.wrcTableSize;
+    p["wrcPersistentCache"] = mOptions.wrcPersistentCache;
+    p["wrcPersistentMaxAge"] = mOptions.wrcPersistentMaxAge;
     p["wrcMaxAge"] = mOptions.wrcMaxAge;
     p["wrcShadeSamples"] = mOptions.wrcShadeSamples;
     p["wrcBypassSharing"] = mOptions.wrcBypassSharing;
@@ -166,6 +172,9 @@ void RTXGIDDGI::setProperties(const Properties& properties)
                            name != "wrcCellsLod" && name != "wrcCellsOpacity";
         if (name == "worldCache") next.worldCache = value;
         else if (name == "sharc") next.sharc = value;
+        else if (name == "sharcCompact") next.sharcCompact = value;
+        else if (name == "sharcLocalOnlyGather") next.sharcLocalOnlyGather = value;
+        else if (name == "commonCacheGather") next.commonCacheGather = value;
         else if (name == "sharcSceneScale") next.sharcSceneScale = value;
         else if (name == "hoistNormalOct") next.hoistNormalOct = value;
         else if (name == "skipDirectionNormalize") next.skipDirectionNormalize = value;
@@ -239,11 +248,14 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         else if (name == "wrcStressMode") next.wrcStressMode = value;
         else if (name == "wrcStressIterations") next.wrcStressIterations = value;
         else if (name == "wrcStressStats") next.wrcStressStats = value;
+        else if (name == "wrcFastPath") next.wrcFastPath = value;
         else if (name == "wrcCellSize") next.wrcCellSize = value;
         else if (name == "wrcLodDistance") next.wrcLodDistance = value;
         else if (name == "wrcMaxLod") next.wrcMaxLod = value;
         else if (name == "wrcProbeLimit") next.wrcProbeLimit = value;
         else if (name == "wrcTableSize") next.wrcTableSize = value;
+        else if (name == "wrcPersistentCache") next.wrcPersistentCache = value;
+        else if (name == "wrcPersistentMaxAge") next.wrcPersistentMaxAge = value;
         else if (name == "wrcMaxAge") next.wrcMaxAge = value;
         else if (name == "wrcShadeSamples") next.wrcShadeSamples = value;
         else if (name == "wrcBypassSharing") next.wrcBypassSharing = value;
@@ -275,6 +287,7 @@ void RTXGIDDGI::setProperties(const Properties& properties)
     FALCOR_CHECK(next.wrcProbeLimit >= 1 && next.wrcProbeLimit <= 64, "WRC linear probe limit must be 1..64.");
     FALCOR_CHECK(next.wrcTableSize >= 64 && next.wrcTableSize <= 1048576 && (next.wrcTableSize & (next.wrcTableSize - 1)) == 0,
         "WRC table size must be a power of two between 64 and 1048576.");
+    FALCOR_CHECK(next.wrcPersistentMaxAge >= 1 && next.wrcPersistentMaxAge <= 255, "WRC persistent max age must be 1..255 probe updates.");
     FALCOR_CHECK(next.wrcMaxAge <= 8, "WRC max age must be 0..8 probe updates.");
     FALCOR_CHECK(next.wrcStressMode <= 2, "WRC stress mode must be 0 (off), 1 (common), or 2 (per type).");
     FALCOR_CHECK(next.wrcStressIterations <= 10000, "WRC stress iterations must be 0..10000.");
@@ -293,7 +306,9 @@ void RTXGIDDGI::setProperties(const Properties& properties)
     if (next.normalBias != mOptions.normalBias || next.viewBias != mOptions.viewBias) mWrcResetPending = true;
     // Invalidate the old active-list layout, including when probe updates are frozen.
     // Scheduling changes preserve the accumulated DDGI field.
-    if (next.wrcGroupByMaterial != mOptions.wrcGroupByMaterial) mWrcResetPending = true;
+    if (next.wrcGroupByMaterial != mOptions.wrcGroupByMaterial ||
+        next.wrcPersistentCache != mOptions.wrcPersistentCache ||
+        next.wrcPersistentMaxAge != mOptions.wrcPersistentMaxAge) mWrcResetPending = true;
     if (next.wrcStressMode != mOptions.wrcStressMode || next.wrcStressIterations != mOptions.wrcStressIterations)
         mWrcResetPending = true;
     if (next.wrcTableSize != mOptions.wrcTableSize) mWrcReallocate = true;
@@ -323,7 +338,8 @@ void RTXGIDDGI::setProperties(const Properties& properties)
     if (next.sharc) next.worldCache = true;
     if (next.sharc && next.sharcSceneScale != mOptions.sharcSceneScale) mWorldCacheReset = true;
     if (next.worldCache) { next.finalGather = true; next.restirGather = false; next.showProbes = false; next.useWRC = false; next.showWrcCells = false; }
-    if (next.worldCache != mOptions.worldCache || next.sharc != mOptions.sharc)
+    if (next.worldCache != mOptions.worldCache || next.sharc != mOptions.sharc ||
+        (next.sharc && next.sharcCompact != mOptions.sharcCompact))
     {
         mReallocate = mResetPending = mRebuildPrograms = true;
         mWorldCacheReset = true;
@@ -369,7 +385,7 @@ void RTXGIDDGI::setScene(RenderContext* context, const ref<Scene>& scene)
     mRender = {};
     mHalfGather = {};
     mWrcTrace = {};
-    mpWrcBuild = mpWrcPrepare = mpWrcShade = mpWrcGather = nullptr;
+    mpWrcBuild = mpWrcPrepare = mpWrcShade = mpWrcGather = mpWrcMaintain = nullptr;
     mWrcReallocate = mWrcResetPending = true;
     mScreenCacheValid = false;
     mpEnvMapSampler = nullptr;
@@ -463,7 +479,7 @@ void RTXGIDDGI::createPrograms()
     mpWorldCacheLightGrid = mpWorldCacheGenerate = mpWorldCacheLast = mpWorldCacheDirect = mpWorldCacheResolve = mpWorldCacheBackprop = nullptr;
     // WRC pipelines are compiled lazily and never replace the original traceProbes entry point.
     mWrcTrace = {};
-    mpWrcBuild = mpWrcPrepare = mpWrcShade = mpWrcGather = nullptr;
+    mpWrcBuild = mpWrcPrepare = mpWrcShade = mpWrcGather = mpWrcMaintain = nullptr;
     mWrcReallocate = true;
     mRebuildPrograms = false;
 }
@@ -547,7 +563,7 @@ void RTXGIDDGI::allocateWrcResources()
     mpWrcKeys = mpDevice->createStructuredBuffer(32, mOptions.wrcTableSize, kTextureFlags);
     mpWrcRadiance = mpDevice->createStructuredBuffer(16, mOptions.wrcTableSize, kTextureFlags);
     mpWrcLastUpdate = mpDevice->createStructuredBuffer(4, mOptions.wrcTableSize, kTextureFlags);
-    mpWrcCounters = mpDevice->createStructuredBuffer(4, 16, kTextureFlags);
+    mpWrcCounters = mpDevice->createStructuredBuffer(4, 18, kTextureFlags);
     mpWrcRaySlots = mpDevice->createStructuredBuffer(4, rayCount, kTextureFlags);
     mpWrcActiveSlots = mpDevice->createStructuredBuffer(4, mOptions.wrcTableSize * mWrcTypeCount, kTextureFlags);
     mpWrcActiveCounts = mpDevice->createStructuredBuffer(4, mWrcTypeCount, kTextureFlags);
@@ -555,7 +571,7 @@ void RTXGIDDGI::allocateWrcResources()
     mpWrcTypeMap = mpDevice->createStructuredBuffer(4, uint32_t(typeMap.size()), ResourceBindFlags::ShaderResource,
         MemoryType::DeviceLocal, typeMap.data());
     mWrcAllocatedBytes = uint64_t(rayCount) * 68 + uint64_t(mOptions.wrcTableSize) * (56 + 4 * mWrcTypeCount) +
-        uint64_t(mWrcTypeCount) * 16 + typeMap.size() * 4 + 64;
+        uint64_t(mWrcTypeCount) * 16 + typeMap.size() * 4 + 72;
     mWrcReallocate = false;
     mWrcResetPending = true;
 }
@@ -599,6 +615,8 @@ void RTXGIDDGI::bindWrcResources(const ShaderVar& root, uint32_t shaderBucket)
     root["PerFrameCB"]["gProbeBatchStart"] = mProbeCursor;
     root["PerFrameCB"]["gProbeBatchCount"] = mProbeBatchCount;
     cb["gWrcTableSize"] = mOptions.wrcTableSize;
+    cb["gWrcPersistentCache"] = uint32_t(mOptions.wrcPersistentCache);
+    cb["gWrcPersistentMaxAge"] = mOptions.wrcPersistentMaxAge;
     cb["gWrcMaxAge"] = mOptions.wrcMaxAge;
     cb["gWrcFrame"] = mUpdatedFrames + 1;
     cb["gWrcCellSize"] = mOptions.wrcCellSize;
@@ -624,7 +642,9 @@ void RTXGIDDGI::bindWrcLookup(const ShaderVar& root)
     root["gWrcRadiance"] = mpWrcRadiance;
     root["gWrcLastUpdate"] = mpWrcLastUpdate;
     auto cb = root["WrcCB"];
-    cb["gWrcTableSize"] = mpWrcKeys ? mOptions.wrcTableSize : 0u; // 0 disables lookups until allocated.
+    cb["gWrcTableSize"] = mpWrcKeys && !mWrcResetPending && !mWrcReallocate ? mOptions.wrcTableSize : 0u; // Frozen invalidated caches must not be queried.
+    cb["gWrcPersistentCache"] = uint32_t(mOptions.wrcPersistentCache);
+    cb["gWrcPersistentMaxAge"] = mOptions.wrcPersistentMaxAge;
     cb["gWrcMaxAge"] = mOptions.wrcMaxAge;
     cb["gWrcFrame"] = mUpdatedFrames; // Entries of the latest update carry this index.
     cb["gWrcCellSize"] = mOptions.wrcCellSize;
@@ -666,7 +686,8 @@ ref<ComputePass> RTXGIDDGI::createWrcCompute(const char* entry)
 void RTXGIDDGI::bindWrcCompute(RenderContext* context, const ref<ComputePass>& pass, const RenderData& data, uint32_t shaderBucket)
 {
     auto program = pass->getProgram();
-    bool mathChanged = program->addDefine("DDGI_HOIST_NORMAL_OCT",mOptions.hoistNormalOct ? "1" : "0");
+    bool mathChanged = program->addDefine("WRC_FAST_PATH", mOptions.wrcFastPath ? "1" : "0");
+    mathChanged |= program->addDefine("DDGI_HOIST_NORMAL_OCT",mOptions.hoistNormalOct ? "1" : "0");
     mathChanged |= program->addDefine("DDGI_SKIP_DIRECTION_NORMALIZE",mOptions.skipDirectionNormalize ? "1" : "0");
     bool tetraChanged = program->addDefine("DDGI_TETRAHEDRAL", mOptions.tetrahedralInterpolation ? "1" : "0");
     bool changed = program->addDefine("USE_ANALYTIC_LIGHTS", mpScene->useAnalyticLights() ? "1" : "0");
@@ -703,6 +724,7 @@ void RTXGIDDGI::traceWithWrc(RenderContext* context, const RenderData& data)
     if (!mWrcTrace.program)
     {
         buildRayProgram(mWrcTrace, kWrcShader, "traceWRC");
+        mpWrcMaintain = createWrcCompute("maintainWRC");
         mpWrcBuild = createWrcCompute("buildWRC");
         mpWrcPrepare = createWrcCompute("prepareWRC");
         mpWrcShade = createWrcCompute("shadeWRC");
@@ -712,14 +734,23 @@ void RTXGIDDGI::traceWithWrc(RenderContext* context, const RenderData& data)
     if (mWrcResetPending) clearWrc(context);
     // Distance levels are relative to this camera; final gather uses the same one.
     mWrcCamera = mpScene->getCamera()->getPosition();
-    context->clearUAV(mpWrcOwners->getUAV().get(), uint4(0xffffffffu));
+    if (!mOptions.wrcPersistentCache) context->clearUAV(mpWrcOwners->getUAV().get(), uint4(0xffffffffu));
     context->clearUAV(mpWrcCounters->getUAV().get(), uint4(0));
     context->clearUAV(mpWrcActiveCounts->getUAV().get(), uint4(0));
     context->uavBarrier(mpWrcOwners.get());
     context->uavBarrier(mpWrcCounters.get());
     context->uavBarrier(mpWrcActiveCounts.get());
+    if (mOptions.wrcPersistentCache)
+    {
+        FALCOR_PROFILE(context, "WRCMaintain");
+        bindWrcCompute(context, mpWrcMaintain, data);
+        mpWrcMaintain->execute(context, uint3(mOptions.wrcTableSize, 1, 1));
+        for (const auto& buffer : {mpWrcOwners, mpWrcKeys, mpWrcLastUpdate, mpWrcCounters})
+            context->uavBarrier(buffer.get());
+    }
     const uint3 dimensions(mOptions.rays, mProbeBatchCount, 1);
-    const uint32_t rayCount = mOptions.rays * mOptions.counts.x * mOptions.counts.y * mOptions.counts.z;
+    const uint32_t rayCount = mOptions.wrcFastPath ? mOptions.rays * mProbeBatchCount :
+        mOptions.rays * mOptions.counts.x * mOptions.counts.y * mOptions.counts.z;
     // Match the linear indexing in buildWRC/gatherWRC without exceeding D3D12's
     // 65535 thread groups per dimension at the largest supported probe grid.
     constexpr uint32_t linearWidth = 65535u * 64u;
@@ -858,13 +889,19 @@ void RTXGIDDGI::uploadConstants()
 
 void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
 {
-    bool rasterChanged = ray.program->addDefine("RASTER_PROBE_CAPTURE",mOptions.rasterProbeUpdate && &ray == &mTrace ? "1" : "0");
+    // Camera-side cache lookup retains its baseline shader variant: the masked
+    // lookup/diagnostic variant regressed HalfGather in batched Sponza.
+    bool rasterChanged = ray.program->addDefine("WRC_FAST_PATH", mOptions.wrcFastPath && &ray == &mWrcTrace ? "1" : "0");
+    rasterChanged |= ray.program->addDefine("RASTER_PROBE_CAPTURE",mOptions.rasterProbeUpdate && &ray == &mTrace ? "1" : "0");
     bool mathChanged = ray.program->addDefine("DDGI_HOIST_NORMAL_OCT",mOptions.hoistNormalOct ? "1" : "0");
     mathChanged |= ray.program->addDefine("DDGI_SKIP_DIRECTION_NORMALIZE",mOptions.skipDirectionNormalize ? "1" : "0");
     bool tetraChanged = ray.program->addDefine("DDGI_TETRAHEDRAL", mOptions.tetrahedralInterpolation ? "1" : "0");
     bool changed = ray.program->addDefine("LUMEN_WORLD_CACHE", mOptions.worldCache && !mOptions.sharc ? "1" : "0");
     changed |= tetraChanged || mathChanged || rasterChanged;
     changed |= ray.program->addDefine("SHARC_CACHE", mOptions.sharc ? "1" : "0");
+    changed |= ray.program->addDefine("HASH_GRID_COMPACT", mOptions.sharcCompact ? "1" : "0");
+    changed |= ray.program->addDefine("SHARC_LOCAL_ONLY_GATHER", mOptions.sharcLocalOnlyGather ? "1" : "0");
+    changed |= ray.program->addDefine("COMMON_CACHE_GATHER", mOptions.commonCacheGather ? "1" : "0");
     changed |= ray.program->addDefine("SHARC_UPDATE", mOptions.sharc && &ray == &mWorldCacheTrace ? "1" : "0");
     changed |= ray.program->addDefine("SHARC_QUERY", mOptions.sharc && &ray != &mWorldCacheTrace ? "1" : "0");
     changed |= ray.program->addDefine("USE_ANALYTIC_LIGHTS", mpScene->useAnalyticLights() ? "1" : "0");
@@ -1237,6 +1274,7 @@ Properties RTXGIDDGI::getStats() const
     Properties stats = getProbeCaptureStats();
     stats["worldCache"] = mOptions.worldCache;
     stats["sharc"] = mOptions.sharc;
+    stats["sharcCompact"] = mOptions.sharcCompact;
     stats["rasterProbeUpdate"] = mOptions.rasterProbeUpdate;
     stats["probeCubemapSize"] = mOptions.probeCubemapSize;
     if (mOptions.sharc && mpSharcStats)
@@ -1285,7 +1323,12 @@ Properties RTXGIDDGI::getStats() const
     stats["gridMin"] = mGridMin;
     stats["gridMax"] = mGridMax;
     stats["wrcEnabled"] = wrcActive();
+    stats["wrcDiagnosticCountersValid"] = !mOptions.wrcFastPath;
+    stats["fgCacheCountersValid"] = true;
+    stats["wrcFastPath"] = mOptions.wrcFastPath;
     stats["wrcScreenCache"] = screenCacheActive();
+    stats["wrcPersistentCache"] = mOptions.wrcPersistentCache;
+    stats["wrcPersistentMaxAge"] = mOptions.wrcPersistentMaxAge;
     stats["wrcGroupByMaterial"] = mOptions.wrcGroupByMaterial;
     stats["wrcStressMode"] = mOptions.wrcStressMode;
     stats["wrcStressIterations"] = mOptions.wrcStressIterations;
@@ -1304,7 +1347,7 @@ Properties RTXGIDDGI::getStats() const
     stats["wrcProbeLimit"] = mOptions.wrcProbeLimit;
     stats["wrcInvalidations"] = mWrcInvalidations;
     stats["wrcAllocatedBytes"] = mWrcAllocatedBytes;
-    uint32_t wrcCounters[16] = {};
+    uint32_t wrcCounters[18] = {};
     uint32_t activeEntries = 0, shaderGroups = 0, scheduledThreads = 0;
     if (wrcActive() && mpWrcCounters && !mWrcReallocate && !mWrcResetPending)
     {
@@ -1337,6 +1380,9 @@ Properties RTXGIDDGI::getStats() const
     stats["wrcWaveCount"] = wrcCounters[13];
     stats["wrcStressChecksum"] = wrcCounters[14];
     stats["wrcStressEntries"] = wrcCounters[15];
+    stats["wrcRetainedEntries"] = wrcCounters[16];
+    stats["wrcExpiredEntries"] = wrcCounters[17];
+    stats["wrcResidentEntries"] = mOptions.wrcPersistentCache ? wrcCounters[16] + wrcCounters[2] : wrcCounters[1];
     stats["wrcActiveEntries"] = activeEntries;
     stats["wrcShaderGroups"] = shaderGroups;
     stats["wrcMaterialTypes"] = mWrcTypeCount;
@@ -1508,10 +1554,15 @@ void RTXGIDDGI::renderUI(Gui::Widgets& widgets)
         widgets.tooltip("Maximum cell-width multiplier. 1x disables distance LOD while keeping the active-list cache.");
         if (widgets.var("Hash steps", options.wrcProbeLimit, 1u, 64u)) p["wrcProbeLimit"] = options.wrcProbeLimit;
         widgets.tooltip("Maximum slots examined on a hash collision. Exhausted searches shade that ray directly.");
-        if (widgets.var("Max age", options.wrcMaxAge, 0u, 8u)) p["wrcMaxAge"] = options.wrcMaxAge;
+        if (widgets.checkbox("Persistent WRC (A/B)", options.wrcPersistentCache)) p["wrcPersistentCache"] = options.wrcPersistentCache;
+        widgets.tooltip("Stable cross-update entries with key-staggered expiration. Cell overlay shows newly scheduled entries in this mode.");
+        if (widgets.var("Persistent lifetime range", options.wrcPersistentMaxAge, 1u, 255u)) p["wrcPersistentMaxAge"] = options.wrcPersistentMaxAge;
+        if (widgets.var("Legacy max age", options.wrcMaxAge, 0u, 8u)) p["wrcMaxAge"] = options.wrcMaxAge;
         widgets.tooltip("0 refreshes active cells every probe update. Higher values reuse radiance across updates, with slower lighting feedback. Disabled during the first 32 updates.");
         if (widgets.var("Samples", options.wrcShadeSamples, 1u, 8u)) p["wrcShadeSamples"] = options.wrcShadeSamples;
         widgets.text("Cache setting changes reset probe history.");
+        if (widgets.checkbox("Fast WRC scheduling (A/B)", options.wrcFastPath)) p["wrcFastPath"] = options.wrcFastPath;
+        widgets.tooltip("Dispatch only the current probe batch and omit per-ray diagnostic atomics. Diagnostic WRC ray counters are unavailable in this mode; shading and ray budgets are unchanged.");
         if (widgets.checkbox("Group shading by material", options.wrcGroupByMaterial)) p["wrcGroupByMaterial"] = options.wrcGroupByMaterial;
         widgets.tooltip("On: one compute dispatch per material type. Off: shade all active WRC cells in one mixed dispatch. Preserves probe history; rebuilds WRC lists on the next update.");
         Gui::DropdownList stressModes = {{0, "Off"}, {1, "Common loop"}, {2, "Per-type loops"}};

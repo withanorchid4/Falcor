@@ -7,14 +7,15 @@ namespace { constexpr uint32_t kSharcEntries = 1u << 22; }
 
 void RTXGIDDGI::prepareSharc(RenderContext* context)
 {
-    if (mReallocate || !mpSharcHash)
+    const uint32_t hashStride = mOptions.sharcCompact ? 4u : 8u;
+    if (mReallocate || !mpSharcHash || mpSharcHash->getStructSize() != hashStride)
     {
         mpVolume = nullptr; mpRayData = nullptr;
         mpIrradiance = mpDistance = mpProbeData = mpVariability = nullptr;
-        if (!mpSharcHash)
+        if (!mpSharcHash || mpSharcHash->getStructSize() != hashStride)
         {
             auto flags = ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess;
-            mpSharcHash = mpDevice->createStructuredBuffer(8, kSharcEntries, flags);
+            mpSharcHash = mpDevice->createStructuredBuffer(hashStride, kSharcEntries, flags);
             mpSharcAccum = mpDevice->createStructuredBuffer(16, kSharcEntries, flags);
             mpSharcResolved = mpDevice->createStructuredBuffer(16, kSharcEntries, flags);
             mpSharcStats = mpDevice->createStructuredBuffer(4, 4, flags);
@@ -28,7 +29,9 @@ void RTXGIDDGI::prepareSharc(RenderContext* context)
         ProgramDesc desc;
         desc.addShaderLibrary("RenderPasses/RTXGIDDGI/SharcCache.cs.slang").csEntry("resolve");
         desc.setShaderModel(ShaderModel::SM6_6);
-        mpWorldCacheResolve = ComputePass::create(mpDevice, desc);
+        DefineList defines;
+        defines.add("HASH_GRID_COMPACT", mOptions.sharcCompact ? "1" : "0");
+        mpWorldCacheResolve = ComputePass::create(mpDevice, desc, defines);
     }
     if (mWorldCacheReset || mResetPending)
     {

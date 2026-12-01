@@ -571,6 +571,34 @@ bool screenCacheLookup(ShadingData sd, out float3 radiance)
 #include "SharcTrace.slang"
 #endif
 
+#if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE)
+// Screen-only consumer at B. Native training/resolve and their clamp policies
+// are independent of this opt-in policy. A cache hit already includes emission.
+float3 commonCacheLocal(ShadingData sd, inout SampleGenerator sg)
+{
+    let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
+    return finiteRadiance(finiteRadiance(material.getProperties(sd).emission, 0u) +
+        evaluateAnalyticDirect(sd, material, true, sg), 0u);
+}
+
+float3 commonCacheConsume(ShadingData sd, inout SampleGenerator sg)
+{
+    if (!sd.frontFacing && !sd.mtl.isDoubleSided()) return float3(0.f);
+    float3 cached;
+#if SHARC_CACHE
+    let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
+    let properties = material.getProperties(sd);
+    // Raw SDK validity/demodulation only: no segment, footprint or weight gate.
+    bool hit = sharcLookup(sharcHit(sd.posW, sd.getOrientedFaceNormal(), properties.diffuseReflectionAlbedo), cached);
+#else
+    // Deliberately bypass the optional WC spatial filter in common mode.
+    bool hit = wcLookupValid(sd.posW, sd.getOrientedFaceNormal(), cached);
+#endif
+    if (hit) return finiteRadiance(cached, 0u);
+    return commonCacheLocal(sd, sg);
+}
+#endif
+
 // One camera-side reflection segment followed by DDGI termination.
 // Reconstruct the material AFTER setting the lobe mask: StandardBSDF caches it.
 // Each lobe is sampled independently, so sum the two estimates (do not average).
@@ -610,7 +638,9 @@ float3 gatherReflection(ShadingData primary, uint lobes, DDGIVolumeDescGPU volum
     {
         ShadingData sd = loadTriangleSurface(HitInfo(payload.hit), sample.wo);
         if (!validSurface(sd)) return float3(0.f);
-#if SHARC_CACHE
+#if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE)
+        radiance = commonCacheConsume(sd, sg);
+#elif SHARC_CACHE
         radiance = sharcQueryPath(sd, payload.hitT, sample.weight, sg);
 #elif LUMEN_WORLD_CACHE
         if (!sd.frontFacing && !sd.mtl.isDoubleSided()) return float3(0.f);

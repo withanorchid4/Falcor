@@ -19,7 +19,7 @@ cbuffer SharcCB
     float3 gSharcCamera;
     float3 gSharcPreviousCamera;
 };
-RWStructuredBuffer<uint64_t> gSharcHash;
+RWStructuredBuffer<HashGridKey> gSharcHash;
 RWStructuredBuffer<SharcAccumulationData> gSharcAccum;
 RWStructuredBuffer<SharcPackedData> gSharcResolved;
 RWStructuredBuffer<uint> gSharcStats; // queries, hits, occupied, nonfinite

@@ -282,7 +282,13 @@ class NativeContracts(unittest.TestCase):
 
     def test_host_backend_exclusion_and_consumer_contract(self):
         host = (SRC / 'RTXGIDDGI.cpp').read_text()
-        self.assertIn('!(next.kajiya && next.sharc)', host)
+        self.assertIn('uint32_t(next.amdGI12)+uint32_t(next.kajiya)+uint32_t(next.sharc)<=1', host)
+        # Every pair and the triple must reject; none/each singleton must pass.
+        for amd in (False, True):
+            for kajiya in (False, True):
+                for sharc in (False, True):
+                    self.assertEqual(int(amd)+int(kajiya)+int(sharc)<=1,
+                                     not ((amd and kajiya) or (amd and sharc) or (kajiya and sharc)))
         self.assertIn('mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya', host)
         shader = (SRC / 'RTXGIDDGI.rt.slang').read_text()
         self.assertIn('commonCacheConsume(primary.posW, sd, sg)', shader)

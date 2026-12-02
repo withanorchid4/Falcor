@@ -29,9 +29,45 @@
 #include "GFXAPI.h"
 #include "Core/State/ComputeState.h"
 #include "Core/Program/ProgramVars.h"
+#include "Device.h"
+#include "NativeHandleTraits.h"
+
+#if FALCOR_HAS_D3D12
+#include <d3d12sdklayers.h>
+#endif
 
 namespace Falcor
 {
+namespace
+{
+// GFX creates specialized D3D12 PSOs lazily inside dispatchCompute(). Its
+// HRESULT alone does not expose DXIL/root-signature validation failures, and
+// D3D12's debug output is not automatically forwarded to the Falcor log.
+void logComputeDispatchDiagnostics(Device* pDevice)
+{
+#if FALCOR_HAS_D3D12
+    if (pDevice->getType() != Device::Type::D3D12) return;
+    auto pNativeDevice = pDevice->getNativeHandle().as<ID3D12Device*>();
+    Slang::ComPtr<ID3D12InfoQueue> queue;
+    if (FAILED(pNativeDevice->QueryInterface(IID_PPV_ARGS(queue.writeRef()))))
+    {
+        logError("D3D12 compute dispatch failed; enable --enable-debug-layer to capture PSO/DXIL validation messages.");
+        return;
+    }
+    const UINT64 count = queue->GetNumStoredMessagesAllowedByRetrievalFilter();
+    logError("D3D12 compute dispatch failed; {} stored debug-layer message(s) follow (including deferred PSO validation).", count);
+    for (UINT64 i = 0; i < count; ++i)
+    {
+        SIZE_T size = 0;
+        if (FAILED(queue->GetMessage(i, nullptr, &size))) continue;
+        std::vector<uint8_t> storage(size);
+        auto message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
+        if (SUCCEEDED(queue->GetMessage(i, message, &size)))
+            logError("D3D12 message id={} severity={}: {}", uint32_t(message->ID), uint32_t(message->Severity), message->pDescription);
+    }
+#endif
+}
+} // namespace
 ComputeContext::ComputeContext(Device* pDevice, gfx::ICommandQueue* pQueue) : CopyContext(pDevice, pQueue)
 {
     bindDescriptorHeaps(); // TODO: Should this be done here?
@@ -45,7 +81,12 @@ void ComputeContext::dispatch(ComputeState* pState, ProgramVars* pVars, const ui
 
     auto computeEncoder = mpLowLevelData->getComputeCommandEncoder();
     FALCOR_GFX_CALL(computeEncoder->bindPipelineWithRootObject(pState->getCSO(pVars)->getGfxPipelineState(), pVars->getShaderObject()));
-    FALCOR_GFX_CALL(computeEncoder->dispatchCompute((int)dispatchSize.x, (int)dispatchSize.y, (int)dispatchSize.z));
+    const auto dispatchResult = computeEncoder->dispatchCompute((int)dispatchSize.x, (int)dispatchSize.y, (int)dispatchSize.z);
+    if (SLANG_FAILED(dispatchResult))
+    {
+        logComputeDispatchDiagnostics(mpDevice);
+        gfxReportError("GFX", "computeEncoder->dispatchCompute", dispatchResult);
+    }
     mCommandsPending = true;
 }
 

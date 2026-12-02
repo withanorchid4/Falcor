@@ -6,6 +6,8 @@
 #include "Core/Pass/RasterPass.h"
 #include "Rendering/Lights/EnvMapSampler.h"
 #include <random>
+#include <map>
+#include "Utils/Algorithm/PrefixSum.h"
 
 using namespace Falcor;
 
@@ -69,6 +71,11 @@ private:
         bool update = true;
         bool enableGI = true;
         bool worldCache = false;
+        bool amdGI12 = false; // Native AMD GI-1.2 updater and screen-probe interpolation.
+        bool amdGI12NativeGather = true; // False explicitly selects shared FG comparison.
+        bool amdGI12Resampling = false, amdGI12Multibounce = true, amdGI12Feedback = false;
+        bool amdGI12Diagnostics = false; // Opt-in sync/readback and FG atomics; disable for timing.
+        uint32_t amdGI12BucketBits = 14, amdGI12TilesPerBucketBits = 4; // Native capacity: 1020 MiB values + scratch.
         bool kajiya = false; // Native independent irradiance cache; common diffuse FG consumer only.
         bool kajiyaDiagnostics = false; // Optional cache counters; disabled for normal rendering.
         bool kajiyaLinearSH = true; // Messiah-style cosine-convolved linear SH; false selects native Geomerics.
@@ -154,6 +161,26 @@ private:
     uint2 mScreenCachePrevOffset = uint2(0);
     ref<Buffer> mpFgCacheCounters;
 
+    struct AmdGI12State
+    {
+        std::map<std::string, ref<Buffer>> buffers;
+        std::map<std::string, ref<Texture>> textures;
+        std::map<std::string, ref<ComputePass>> passes;
+        ref<Buffer> hashUint[24], hashUint2[3], hashFloat4[2], hashFloat;
+        std::unique_ptr<PrefixSum> scan;
+        uint2 dimensions = uint2(0), probeCount = uint2(0);
+        uint32_t maxProbes = 0, maxSpawn = 0, maxRays = 0, tiles = 0, cells = 0, mipCount = 0;
+        uint32_t frame = 0, ping = 0, bucketBits = 0, tileBits = 0;
+        bool reset = true;
+        uint64_t allocatedBytes = 0, allocatedTextureBytes = 0;
+        float3 previousEye = float3(0);
+        float4x4 previousViewProjection = float4x4::identity();
+    } mAmdGI12;
+    void prepareAmdGI12(RenderContext* context, const RenderData& data);
+    void updateAmdGI12(RenderContext* context, const RenderData& data);
+    void bindAmdGI12(const ShaderVar& root);
+    void bindAmdGI12Scene(RenderContext* context, const ref<ComputePass>& pass, const RenderData& data);
+    ref<ComputePass> createAmdGI12Pass(const char* file, const char* entry, bool prepareGBuffer = false);
     void prepareKajiya(RenderContext* context);
     void updateKajiya(RenderContext* context, const RenderData& data);
     void bindKajiya(const ShaderVar& root);

@@ -61,6 +61,30 @@ import Rendering.Lights.EmissiveUniformSampler;
 import Rendering.Lights.EmissiveLightSamplerInterface;
 import Rendering.Lights.EnvMapSampler;
 
+#ifndef AMD_GI12_CACHE
+#define AMD_GI12_CACHE 0
+#endif
+#ifndef AMD_GI12_NATIVE_GATHER
+#define AMD_GI12_NATIVE_GATHER 0
+#endif
+#if AMD_GI12_NATIVE_GATHER
+Texture2D<float4> g_AmdGI12NativeIrradiance;
+#endif
+#if AMD_GI12_CACHE
+#include "AmdGI12HashGrid.slang"
+#ifndef AMD_GI12_DIAGNOSTICS
+#define AMD_GI12_DIAGNOSTICS 0
+#endif
+#if AMD_GI12_DIAGNOSTICS
+RWStructuredBuffer<uint> g_AmdGI12Diagnostics;
+#endif
+void amdGI12Count(uint slot)
+{
+#if AMD_GI12_DIAGNOSTICS
+    InterlockedAdd(g_AmdGI12Diagnostics[slot],1u);
+#endif
+}
+#endif
 #ifndef KAJIYA_CACHE
 #define KAJIYA_CACHE 0
 #endif
@@ -580,7 +604,7 @@ bool screenCacheLookup(ShadingData sd, out float3 radiance)
 #include "KajiyaTrace.slang"
 #endif
 
-#if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE || KAJIYA_CACHE)
+#if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE || KAJIYA_CACHE || AMD_GI12_CACHE)
 // Screen-only consumer at B. Native training/resolve and their clamp policies
 // are independent of this opt-in policy. WC/SH hits already include emission;
 // Kajiya instead combines kjCacheLocal with albedo * incident indirect below.
@@ -599,7 +623,31 @@ float3 commonCacheConsume(float3 queryOrigin, ShadingData sd, inout SampleGenera
     if (!sd.frontFacing && !sd.mtl.isDoubleSided()) return float3(0.f);
 #endif
     float3 cached;
-#if KAJIYA_CACHE
+#if AMD_GI12_CACHE
+    bool hit = false;
+    let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
+    let properties = material.getProperties(sd);
+    // Emission must not be enlarged by the cache footprint. Native values are
+    // outgoing BRDF-weighted radiance; never multiply by B's albedo a second time.
+    amdGI12Count(0u); // eligible after material-facing policy
+    if (any(properties.emission > 0.f)) { amdGI12Count(1u); amdGI12Count(6u); return commonCacheLocal(sd, sg); }
+    float3 segment = sd.posW-queryOrigin;
+    float segmentLength = length(segment);
+    if (segmentLength <= 0.f) { amdGI12Count(2u); amdGI12Count(6u); return commonCacheLocal(sd,sg); }
+    HashGridCache_Data query;
+    query.eye_position = gScene.camera.getPosition(); query.hit_position = sd.posW;
+    query.direction = segment/segmentLength; query.hit_distance = segmentLength;
+    uint tile;
+    uint cell = HashGridCache_FindCell(query,tile);
+    if (cell == kGI1_InvalidId) { amdGI12Count(3u); amdGI12Count(6u); return commonCacheLocal(sd,sg); }
+    float4 direct, indirect;
+    HashGridCache_FilteredRadianceDirect(cell,false,direct);
+    HashGridCache_FilteredRadianceIndirect(cell,false,indirect);
+    if (direct.w <= 0.f) { amdGI12Count(4u); amdGI12Count(6u); return commonCacheLocal(sd,sg); }
+    amdGI12Count(5u);
+    if(indirect.w>0.f && any(indirect.xyz>0.f)) amdGI12Count(7u);
+    return finiteRadiance(direct.xyz/max(direct.w,1.f)+indirect.xyz/max(indirect.w,1.f),0u);
+#elif KAJIYA_CACHE
     let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
     let properties = material.getProperties(sd);
     // Cache lookup uses its own RNG; local lighting consumes analytic then emissive samples.
@@ -660,7 +708,7 @@ float3 gatherReflection(ShadingData primary, uint lobes, DDGIVolumeDescGPU volum
     {
         ShadingData sd = loadTriangleSurface(HitInfo(payload.hit), sample.wo);
         if (!validSurface(sd)) return float3(0.f);
-#if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE || KAJIYA_CACHE)
+#if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE || KAJIYA_CACHE || AMD_GI12_CACHE)
         radiance = commonCacheConsume(primary.posW, sd, sg);
 #elif SHARC_CACHE
         radiance = sharcQueryPath(sd, payload.hitT, sample.weight, sg);
@@ -725,7 +773,7 @@ void shadePixel(uint2 pixel, bool gatherOnly)
     bool gatherPixel = !gHalfResolutionGather || (all((pixel & 1u) == gGatherOffset) && all(pixel / 2u < max(gFrameDim / 2u, uint2(1))));
     uint2 gatherOutputPixel = gHalfResolutionGather ? pixel / 2u : pixel;
     DDGIVolumeDescGPU volume = (DDGIVolumeDescGPU)0;
-#if !LUMEN_WORLD_CACHE && !SHARC_CACHE && !KAJIYA_CACHE
+#if !LUMEN_WORLD_CACHE && !SHARC_CACHE && !KAJIYA_CACHE && !AMD_GI12_CACHE
     volume = UnpackDDGIVolumeDescGPU(DDGIVolumes[0]);
 #endif
     float3 direction = primaryRayDirection(pixel);
@@ -766,11 +814,18 @@ void shadePixel(uint2 pixel, bool gatherOnly)
             // Gather rays sample emissive geometry and the environment themselves.
             // Only analytic lights use primary NEE in this reference estimator;
             // adding emissive/environment NEE here without MIS would double count.
-            color = finiteRadiance(properties.emission, 0u) + (gFinalGather ?
+            color = finiteRadiance(properties.emission, 0u) + ((gFinalGather || (AMD_GI12_NATIVE_GATHER && gEnableGI)) ?
                 evaluateAnalyticDirect(sd, material, false, sg) : evaluateDirect(sd, material, false, sg, primaryMaterialHints()));
         }
         if (!RESTIR_GATHER && gEnableGI && validSurface(sd) && (gatherOnly || !SPLIT_HALF_GATHER))
         {
+            #if AMD_GI12_NATIVE_GATHER
+            // Native SH contains incident radiance including sky/emitter hits.
+            // As with FG, primary NEE is analytic-only to avoid double counting.
+            gatheredDiffuse = finiteRadiance(properties.diffuseReflectionAlbedo, 0u) *
+                g_AmdGI12NativeIrradiance[pixel].rgb * (gIntensity / M_PI);
+            indirect = gatheredDiffuse;
+#else
             if (gFinalGather)
             {
                 SampleGenerator sg = SampleGenerator(pixel, gFrameCount);
@@ -788,6 +843,7 @@ void shadePixel(uint2 pixel, bool gatherOnly)
             else
                 indirect = finiteRadiance(properties.diffuseReflectionAlbedo, 0u) *
                     queryIrradiance(sd.posW, sd.getOrientedFaceNormal(), direction, volume) * (gIntensity / M_PI);
+#endif
             indirect = finiteRadiance(indirect, 3u);
             color += indirect;
         }

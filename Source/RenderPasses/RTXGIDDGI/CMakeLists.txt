@@ -3,6 +3,17 @@ include(${PROJECT_SOURCE_DIR}/cmake/sharc.cmake)
 
 add_plugin(RTXGIDDGI)
 target_sources(RTXGIDDGI PRIVATE
+    AmdGI12Cache.cpp
+    AmdGI12Shared.slangh
+    AmdGI12Scene.slang
+    AmdGI12ScreenProbes.slang
+    AmdGI12Probe.cs.slang
+    AmdGI12Gather.cs.slang
+    AmdGI12HashGrid.slang
+    AmdGI12Hash.cs.slang
+    AmdGI12LightSampler.slang
+    AmdGI12Light.cs.slang
+    AmdGI12Trace.slang
     KajiyaCache.cpp
     KajiyaCache.slang
     KajiyaCache.cs.slang
@@ -53,6 +64,7 @@ target_sources(RTXGIDDGI PRIVATE ${FALCOR_RTXGI_DDGI_DIR}/rtxgi-sdk/src/Math.cpp
 # Preserve the SDK's directory layout: its HLSL includes shared C++/HLSL headers
 # through relative paths. Do not rewrite or vendor the third-party sources.
 add_custom_target(RTXGIDDGIShaders
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/AmdGI12Shared.slangh" "${FALCOR_OUTPUT_DIRECTORY}/AMD-GI12-MIT-Notice.slangh"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/external/kajiya/LICENSE-MIT" "${FALCOR_OUTPUT_DIRECTORY}/Kajiya-License-MIT.txt"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${FALCOR_OUTPUT_DIRECTORY}/data/worldcache"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/data/worldcache/ue_vec2_128x128x64.png" "${FALCOR_OUTPUT_DIRECTORY}/data/worldcache/ue_vec2_128x128x64.png"

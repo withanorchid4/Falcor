@@ -1,0 +1,576 @@
+/**********************************************************************
+Copyright (c) 2025 Advanced Micro Devices, Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+********************************************************************/
+
+#ifndef HASH_GRID_CACHE_HLSL
+#define HASH_GRID_CACHE_HLSL
+
+#include "AmdGI12Shared.slangh"
+
+// Native GI-1.2 cache representation; see tests/ddgi/AMD_GI12_HASH.md.
+
+uint HashGridCache_pcgHash(uint value)
+{
+    // https://www.pcg-random.org/
+    uint state = value * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+uint HashGridCache_xxHash(uint value)
+{
+    // xxhash (https://github.com/Cyan4973/xxHash)
+    const uint prime32_2 = 2246822519u, prime32_3 = 3266489917u;
+    const uint prime32_4 = 668265263u,  prime32_5 = 374761393u;
+    uint ret = value + prime32_5;
+    ret = prime32_4 * ((ret << 17) | (ret >> (32 - 17)));
+    ret = prime32_2 * (ret ^ (ret >> 15));
+    ret = prime32_3 * (ret ^ (ret >> 13));
+    return ret ^ (ret >> 16);
+}
+uint2 HashGridCache_packHalf4(float4 value)
+{
+    uint2 packedValue = uint2(f32tof16(value.x) | (f32tof16(value.y) << 16),
+        f32tof16(value.z) | (f32tof16(value.w) << 16));
+    return packedValue;
+}
+float4 HashGridCache_unpackHalf4(uint2 packedValue)
+{
+    return float4(f16tof32(packedValue.x & 0xFFFFu), f16tof32(packedValue.x >> 16),
+        f16tof32(packedValue.y & 0xFFFFu), f16tof32(packedValue.y >> 16));
+}
+uint HashGridCache_packNormal(float3 value)
+{
+    int3 packedValue = int3(clamp(value, -1.0f, 1.0f) * 511.0f + (0.5f * sign(value))) & 0x3FFu;
+    return packedValue.x | (packedValue.y << 10) | (packedValue.z << 20);
+}
+
+float3 HashGridCache_unpackNormal(uint packedValue)
+{
+    int3 value = int3(packedValue << 22, packedValue << 12, packedValue << 2) >> 22;
+    return float3(value) * (1.0f / 511.0f);
+}
+uint HashGridCache_packColor(float3 color)
+{
+    float3 rgb = clamp(color, 0.0f, asfloat(0x3FFFFFFF)) / 256.0f;
+    uint r = ((f32tof16(rgb.r) + 2) >> 2) & 0x000007FF;
+    uint g = ((f32tof16(rgb.g) + 2) << 9) & 0x003FF800;
+    uint b = ((f32tof16(rgb.b) + 4) << 19) & 0xFFC00000;
+    return r | g | b;
+}
+float3 HashGridCache_unpackColor(uint packed)
+{
+    float r = f16tof32((packed << 2) & 0x1FFC);
+    float g = f16tof32((packed >> 9) & 0x1FFC);
+    float b = f16tof32((packed >> 19) & 0x1FF8);
+    return float3(r, g, b) * 256.0;
+}
+
+// The number of frames before an unused tile is evicted and returned to the pool:
+#define kHashGridCache_TileDecay     50
+
+// The amount of float quantization for atomic updates of the hash cells as integer:
+#define kHashGridCache_FloatQuantize 1e3f
+
+//!
+//! Hash-grid radiance cache structures.
+//!
+
+// The structure for encapsulating the visiblity information within the radiance cache.
+struct HashGridCache_Visibility
+{
+    bool   is_front_face;
+    uint   instance_index;
+    uint   geometry_index;
+    uint   primitive_index;
+    float2 barycentrics;
+};
+
+//!
+//! Hash-grid radiance caching shader bindings.
+//!
+
+// Visibility-indexed bypass bit, separate from native compact shadow-ray indices.
+// Producer writes bit0 before invalid-reservoir rejection; host allocates V uints.
+RWStructuredBuffer<uint> g_AmdGI12VisibilityFlags;
+
+// Falcor requires bounded arrays and allocates registers via reflection.
+// Native enum slot ordering is unchanged; Slang enum values are scoped.
+RWStructuredBuffer<float>  g_HashGridCache_BuffersFloat[uint(HashGridBufferNamesFloat::HASHGRID_FLOAT_BUFFER_COUNT)];
+RWStructuredBuffer<uint>   g_HashGridCache_BuffersUint[uint(HashGridBufferNamesUint::HASHGRID_UINT_BUFFER_COUNT)];
+RWStructuredBuffer<uint2>  g_HashGridCache_BuffersUint2[uint(HashGridBufferNamesUint2::HASHGRID_UINT2_BUFFER_COUNT)];
+RWStructuredBuffer<float4> g_HashGridCache_BuffersFloat4[uint(HashGridBufferNamesFloat4::HASHGRID_FLOAT4_BUFFER_COUNT)];
+
+#define                    g_HashGridCache_HashBuffer                          g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_HASHBUFFER)]
+#define                    g_HashGridCache_DecayTileBuffer                     g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_DECAYTILEBUFFER)]
+#define                    g_HashGridCache_ValueBuffer                         g_HashGridCache_BuffersUint2 [uint(HashGridBufferNamesUint2::HASHGRIDCACHE_VALUEBUFFER)]
+#define                    g_HashGridCache_ValueIndirectBuffer                 g_HashGridCache_BuffersUint2 [uint(HashGridBufferNamesUint2::HASHGRIDCACHE_VALUEINDIRECTBUFFER)]
+#define                    g_HashGridCache_UpdateTileBuffer                    g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_UPDATETILEBUFFER)]
+#define                    g_HashGridCache_UpdateTileCountBuffer               g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_UPDATETILECOUNTBUFFER)]
+#define                    g_HashGridCache_UpdateCellValueBuffer               g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_UPDATECELLVALUEBUFFER)]
+#define                    g_HashGridCache_UpdateCellValueIndirectBuffer       g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_UPDATECELLVALUEINDIRECTBUFFER)]
+#define                    g_HashGridCache_VisibilityBuffer                    g_HashGridCache_BuffersFloat4[uint(HashGridBufferNamesFloat4::HASHGRIDCACHE_VISIBILITYBUFFER)]
+#define                    g_HashGridCache_VisibilityCountBuffer0              g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_VISIBILITYCOUNTBUFFER0)]
+#define                    g_HashGridCache_VisibilityCountBuffer1              g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_VISIBILITYCOUNTBUFFER1)]
+#define                    g_HashGridCache_VisibilityCellBuffer                g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_VISIBILITYCELLBUFFER)]
+#define                    g_HashGridCache_VisibilityQueryBuffer               g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_VISIBILITYQUERYBUFFER)]
+#define                    g_HashGridCache_VisibilityRayBuffer                 g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_VISIBILITYRAYBUFFER)]
+#define                    g_HashGridCache_VisibilityRayCountBuffer            g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_VISIBILITYRAYCOUNTBUFFER)]
+#define                    g_HashGridCache_MultibounceInfoBuffer               g_HashGridCache_BuffersUint2[uint(HashGridBufferNamesUint2::HASHGRIDCACHE_MULTIBOUNCEINFOBUFFER)]
+#define                    g_HashGridCache_ResolveCountBuffer                  g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_RESOLVECOUNTBUFFER)]
+#define                    g_HashGridCache_ResolveBuffer                       g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_RESOLVEBUFFER)]
+#define                    g_HashGridCache_PackedTileCountBuffer               g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_PACKEDTILECOUNTBUFFER0) + g_HashGridCacheConstants.buffer_ping_pong]
+#define                    g_HashGridCache_PreviousPackedTileCountBuffer       g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_PACKEDTILECOUNTBUFFER1) - g_HashGridCacheConstants.buffer_ping_pong]
+#define                    g_HashGridCache_PackedTileIndexBuffer               g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_PACKEDTILEINDEXBUFFER0) + g_HashGridCacheConstants.buffer_ping_pong]
+#define                    g_HashGridCache_PreviousPackedTileIndexBuffer       g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_PACKEDTILEINDEXBUFFER1) - g_HashGridCacheConstants.buffer_ping_pong]
+#define                    g_HashGridCache_DebugCellBuffer                     g_HashGridCache_BuffersFloat4[uint(HashGridBufferNamesFloat4::HASHGRIDCACHE_DEBUGCELLBUFFER)]
+#define                    g_HashGridCache_DebugDecayCellBuffer                g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_DEBUGDECAYCELLBUFFER)]
+#define                    g_HashGridCache_DebugStatsBucketOccupancyBuffer     g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_DEBUGSTATSBUCKETOCCUPANCYBUFFER)]
+#define                    g_HashGridCache_DebugStatsBucketOverflowCountBuffer g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_DEBUGSTATSBUCKETOVERFLOWCOUNTBUFFER)]
+#define                    g_HashGridCache_DebugStatsBucketOverflowBuffer      g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_DEBUGSTATSBUCKETOVERFLOWBUFFER)]
+#define                    g_HashGridCache_DebugStatsFreeBucketCountBuffer     g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_DEBUGSTATSFREEBUCKETBUFFER)]
+#define                    g_HashGridCache_DebugStatsUsedBucketCountBuffer     g_HashGridCache_BuffersUint  [uint(HashGridBufferNamesUint::HASHGRIDCACHE_DEBUGSTATSUSEDBUCKETBUFFER)]
+#define                    g_HashGridCache_DebugStatsBuffer                    g_HashGridCache_BuffersFloat [uint(HashGridBufferNamesFloat::HASHGRIDCACHE_DEBUGSTATSBUFFER)]
+
+//!
+//! Hash-grid radiance caching common functions.
+//!
+
+#define HASHGRIDCACHE_STEP_FACTOR 1e3f
+#define HASHGRIDCACHE_SIZE_FACTOR 1e-3f
+
+// Gets the size of the hash cell for the given world-space position.
+float HashGridCache_GetCellSize(in float3 position)
+{
+    float cell_size_step = max(distance(g_Eye, position) * g_HashGridCacheConstants.cell_size, g_HashGridCacheConstants.min_cell_size);
+    uint log_step_multiplier = uint(log2(HASHGRIDCACHE_STEP_FACTOR * cell_size_step));
+    float hit_cell_size = HASHGRIDCACHE_SIZE_FACTOR * exp2(log_step_multiplier);
+    return hit_cell_size;
+}
+
+float HashGridCache_GetTileSize(in float3 position)
+{
+    float hit_cell_size = HashGridCache_GetCellSize(position);
+    float hit_tile_size = hit_cell_size * float(g_HashGridCacheConstants.tile_cell_ratio);
+    return hit_tile_size;
+}
+
+struct HashGridCache_Data
+{
+    float3 eye_position;
+    float3 hit_position;
+    float3 direction;
+    float hit_distance;
+};
+
+struct HashGridCache_Desc
+{
+    uint bucket_index;   // bucket index
+    uint tile_hash;      // tile hash
+    uint2 cell_offset;   // cell offset within the tile
+#ifdef DEBUG_HASH_CELLS
+    float hit_tile_size;
+    float hit_cell_size;
+    float3 c;
+    float3 d;
+#endif // DEBUG_HASH_CELLS
+};
+
+// Gets the description for the radiance cell in the current frame structure.
+HashGridCache_Desc HashGridCache_GetDesc(in HashGridCache_Data data)
+{
+    float3 eye_position = data.eye_position;
+    float3 hit_position = data.hit_position;
+    float3 direction = data.direction;
+    float hit_distance = data.hit_distance;
+
+    float cell_size_step = max(distance(eye_position, hit_position) * g_HashGridCacheConstants.cell_size, g_HashGridCacheConstants.min_cell_size);
+    float log_step_multiplier = floor(log2(HASHGRIDCACHE_STEP_FACTOR * cell_size_step));
+    float hit_cell_size = HASHGRIDCACHE_SIZE_FACTOR * exp2(log_step_multiplier);
+    float hit_tile_size = hit_cell_size * float(g_HashGridCacheConstants.tile_cell_ratio);
+
+    float3 signed_c = floor(hit_position / hit_tile_size);
+    float3 signed_d = floor(0.5f + (0.5f * direction + 0.5f) * 4.0f);
+
+    uint1 l = uint(log_step_multiplier);
+    uint3 c = asuint(int3(signed_c));             // asuint because pcg and xxhash32 use uint and it matters for negative values
+    uint3 d = asuint(int3(signed_d));             //
+    uint1 t = uint(hit_distance < hit_tile_size);
+
+    uint bucket_index = HashGridCache_pcgHash(l +
+                        HashGridCache_pcgHash(c.x + HashGridCache_pcgHash(c.y + HashGridCache_pcgHash(c.z +
+                        HashGridCache_pcgHash(d.x + HashGridCache_pcgHash(d.y + HashGridCache_pcgHash(d.z +
+                        HashGridCache_pcgHash(t)))))))) % g_HashGridCacheConstants.num_buckets;
+
+    uint tile_hash  = max(1,
+                      HashGridCache_xxHash(l +
+                      HashGridCache_xxHash(c.x + HashGridCache_xxHash(c.y + HashGridCache_xxHash(c.z +
+                      HashGridCache_xxHash(d.x + HashGridCache_xxHash(d.y + HashGridCache_xxHash(d.z +
+                      HashGridCache_xxHash(t)))))))));
+
+    float3 e = floor(hit_position / hit_cell_size) - floor(hit_position / hit_tile_size) * g_HashGridCacheConstants.tile_cell_ratio;
+    uint2 cell_offset;
+    float3 abs_direction = abs(direction);
+    float max_direction = max(max(abs_direction.x, abs_direction.y), abs_direction.z);
+    if (abs_direction.x == max_direction)
+    {
+        cell_offset = uint2(e.y, e.z);
+    }
+    else if (abs_direction.y == max_direction)
+    {
+        cell_offset = uint2(e.x, e.z);
+    }
+    else
+    {
+        cell_offset = uint2(e.x, e.y);
+    }
+
+    HashGridCache_Desc desc;
+    desc.bucket_index  = bucket_index;
+    desc.tile_hash     = tile_hash;
+    desc.cell_offset   = cell_offset;
+#ifdef DEBUG_HASH_CELLS
+    desc.hit_tile_size = hit_tile_size;
+    desc.hit_cell_size = hit_cell_size;
+    desc.c             = signed_c;
+    desc.d             = signed_d;
+#endif // DEBUG_HASH_CELLS
+    return desc;
+}
+
+// Used with HashGridCache_CellIndex for climbing mip levels
+uint HashGridCache_CellOffsetMip0(uint cell_index_mip0, out uint2 cell_offset_mip0)
+{
+    uint tile_index         = cell_index_mip0 / g_HashGridCacheConstants.num_cells_per_tile;    // cell_index_mip0 considers if tiles use mipmaps
+    uint cell_linear_offset = cell_index_mip0 % g_HashGridCacheConstants.num_cells_per_tile;
+    uint mip_size = g_HashGridCacheConstants.size_tile_mip0;
+    uint y_step = mip_size;
+    cell_offset_mip0.y = cell_linear_offset / y_step;
+    cell_linear_offset -= cell_offset_mip0.y * y_step;
+    cell_offset_mip0.x = cell_linear_offset;
+    return tile_index;
+}
+
+uint HashGridCache_CellIndex(uint2 cell_offset_mip0, uint tile_index, uint mip_level)
+{
+    uint first_cell_offset_tile_mip_level[4] = {
+        g_HashGridCacheConstants.first_cell_offset_tile_mip0,
+        g_HashGridCacheConstants.first_cell_offset_tile_mip1,
+        g_HashGridCacheConstants.first_cell_offset_tile_mip2,
+        g_HashGridCacheConstants.first_cell_offset_tile_mip3
+    };
+
+    uint mip_size = g_HashGridCacheConstants.size_tile_mip0 >> mip_level;
+    uint2 cell_offset = cell_offset_mip0 >> mip_level;
+    return tile_index * g_HashGridCacheConstants.num_cells_per_tile +
+           first_cell_offset_tile_mip_level[mip_level] +
+           cell_offset.x + cell_offset.y * mip_size;
+}
+
+uint HashGridCache_CellIndex(uint2 entry_offset_mip0, uint cell_index)
+{
+    return HashGridCache_CellIndex(entry_offset_mip0, cell_index, 0);
+}
+
+// Used for loops where the tile grid doesn't matter
+uint HashGridCache_CellIndex(uint1 cell_offset_mip_level, uint tile_index, uint mip_level)
+{
+    uint first_cell_offset_tile_mip_level[4] = {
+        g_HashGridCacheConstants.first_cell_offset_tile_mip0,
+        g_HashGridCacheConstants.first_cell_offset_tile_mip1,
+        g_HashGridCacheConstants.first_cell_offset_tile_mip2,
+        g_HashGridCacheConstants.first_cell_offset_tile_mip3
+    };
+
+    return tile_index * g_HashGridCacheConstants.num_cells_per_tile +
+           first_cell_offset_tile_mip_level[mip_level] +
+           cell_offset_mip_level;
+}
+
+uint HashGridCache_CellIndex(uint1 cell_offset_mip0, uint tile_index)
+{
+    return HashGridCache_CellIndex(cell_offset_mip0, tile_index, 0);
+}
+
+// Inserts a new radiance cell inside the current frame hash-grid cache.
+uint HashGridCache_InsertCell(in HashGridCache_Data data, out uint tile_index, out bool is_new_tile)
+{
+    uint bucket_offset;
+    is_new_tile = false;
+    tile_index = kGI1_InvalidId;
+    HashGridCache_Desc desc = HashGridCache_GetDesc(data);
+    // Purge and insertion are separate dispatch phases: no deletion occurs
+    // during this loop. Search the entire bucket before claiming its first hole.
+    // Concurrent same-key writers choose the same hole; CAS failure restarts the
+    // COMPLETE scan, so a competing insertion cannot create a duplicate key.
+    for (;;)
+    {
+        uint first_hole=kGI1_InvalidId;
+        for (bucket_offset=0;bucket_offset<g_HashGridCacheConstants.num_tiles_per_bucket;++bucket_offset)
+        {
+            uint slot=bucket_offset+desc.bucket_index*g_HashGridCacheConstants.num_tiles_per_bucket;
+            uint observed;
+            InterlockedAdd(g_HashGridCache_HashBuffer[slot],0u,observed);
+            if(observed==desc.tile_hash)
+            {
+                tile_index=slot;
+                return HashGridCache_CellIndex(desc.cell_offset,tile_index);
+            }
+            if(observed==0 && first_hole==kGI1_InvalidId) first_hole=slot;
+        }
+        if(first_hole==kGI1_InvalidId) break;
+        uint previous_hash;
+        InterlockedCompareExchange(g_HashGridCache_HashBuffer[first_hole],0,desc.tile_hash,previous_hash);
+        if(previous_hash==0 || previous_hash==desc.tile_hash)
+        {
+            tile_index=first_hole;
+            is_new_tile=previous_hash==0;
+            return HashGridCache_CellIndex(desc.cell_offset,tile_index);
+        }
+    }
+    if (bucket_offset >= g_HashGridCacheConstants.num_tiles_per_bucket)
+    {
+    #ifdef DEBUG_HASH_STATS
+        uint previous_value;
+        InterlockedAdd(g_HashGridCache_DebugStatsBucketOverflowCountBuffer[desc.bucket_index], 1, previous_value);
+    #endif
+        return kGI1_InvalidId; // too much collisions, out of tiles :(
+    }
+
+    return HashGridCache_CellIndex(desc.cell_offset, tile_index);
+}
+
+// Finds a radiance cell entry inside the current frame hash-grid cache.
+uint HashGridCache_FindCell(in HashGridCache_Data data, out uint tile_index)
+{
+    uint bucket_offset;
+    tile_index = kGI1_InvalidId;
+    HashGridCache_Desc desc = HashGridCache_GetDesc(data);
+    for (bucket_offset = 0; bucket_offset < g_HashGridCacheConstants.num_tiles_per_bucket; ++bucket_offset)
+    {
+        tile_index = bucket_offset + desc.bucket_index * g_HashGridCacheConstants.num_tiles_per_bucket;
+        uint previous_hash = g_HashGridCache_HashBuffer[tile_index];
+        // PurgeTiles clears arbitrary slots, so an empty slot is a hole,
+        // not proof the rest of this fixed bucket is empty.
+        if (previous_hash == 0) continue;
+        if (previous_hash == desc.tile_hash)
+            break;  // found tile and cell
+    }
+    if (bucket_offset >= g_HashGridCacheConstants.num_tiles_per_bucket)
+        return kGI1_InvalidId; // not found in bucket
+    return HashGridCache_CellIndex(desc.cell_offset, tile_index);  // found tile and cell
+}
+
+// Quantizes the radiance value so it can be blended atomically.
+uint4 HashGridCache_QuantizeRadiance(in float3 radiance)
+{
+    return uint4(uint(round(kHashGridCache_FloatQuantize * radiance.x)),
+                 uint(round(kHashGridCache_FloatQuantize * radiance.y)),
+                 uint(round(kHashGridCache_FloatQuantize * radiance.z)), 1);
+}
+
+// Recovers the previously quantized radiance value.
+float4 HashGridCache_RecoverRadiance(in uint4 quantized_radiance)
+{
+    return float4(quantized_radiance.x / kHashGridCache_FloatQuantize,
+                  quantized_radiance.y / kHashGridCache_FloatQuantize,
+                  quantized_radiance.z / kHashGridCache_FloatQuantize,
+                  quantized_radiance.w);
+}
+
+// Packs the hash grid cell descriptor
+#ifdef DEBUG_HASH_CELLS
+float4 HashGridCache_ClearDebugCell()
+{
+    return asfloat(uint4((f32tof16(float4(0.f, 0.f, 0.f, 0.0f)) << 16) |
+                         (f32tof16(float4(0.f, 0.f, 0.f, 0.0f)))));
+}
+
+uint HashGridCache_PackDebugCell(in HashGridCache_Data data, in uint tile_index, out float4 packed_debug_cell)
+{
+    // If propagate is true, we display smaller cells with bigger cells values
+    uint debug_mip_level = g_HashGridCacheConstants.debug_propagate != 0 ? 0 : g_HashGridCacheConstants.debug_mip_level;
+
+    // We redo HashGridCache_GetDesc for keeping the function signatures "simpler"
+    HashGridCache_Desc desc = HashGridCache_GetDesc(data);
+
+    float mip_ratio = float(1u << debug_mip_level);
+    float debug_tile_cell_ratio = g_HashGridCacheConstants.tile_cell_ratio / mip_ratio;
+    float debug_cell_size = desc.hit_cell_size * mip_ratio;
+    float3 debug_e = floor(data.hit_position / debug_cell_size) - floor(data.hit_position / desc.hit_tile_size) * debug_tile_cell_ratio;
+
+    packed_debug_cell = asfloat(uint4((f32tof16(float4(desc.c * desc.hit_tile_size + debug_e * debug_cell_size, desc.hit_cell_size)) << 16) |
+                                      (f32tof16(float4(normalize(2.0f * saturate(desc.d / 4.0f) - 1.0f), 0.0f)))));
+
+    uint debug_cell_index = HashGridCache_CellIndex(desc.cell_offset, tile_index, debug_mip_level);
+    return debug_cell_index;
+}
+#endif // DEBUG_HASH_CELLS
+
+// Unpacks the hash grid cell descriptor.
+void HashGridCache_UnpackCell(in float4 packed_entry, out float3 position, out float3 direction, out float cell_size)
+{
+    float4 center_and_size = f16tof32(asuint(packed_entry) >> 16);
+    direction = normalize(f16tof32(asuint(packed_entry) & 0xFFFFu).xyz);
+    position = center_and_size.xyz;
+    cell_size = center_and_size.w;
+}
+
+// Packs the radiance for storing inside the hash grid.
+uint2 HashGridCache_PackRadiance(in float4 radiance)
+{
+    return HashGridCache_packHalf4(radiance);
+}
+
+// Unpacks the radiance from its packed format inside the hash grid.
+float4 HashGridCache_UnpackRadiance(in uint2 packed_radiance)
+{
+    return HashGridCache_unpackHalf4(packed_radiance);
+}
+
+// Packs the direction used for looking up the hash grid.
+uint HashGridCache_PackDirection(in float3 direction)
+{
+    return HashGridCache_packNormal(direction);
+}
+
+// Unpacks the direction used for looking up the hash grid.
+float3 HashGridCache_UnpackDirection(in uint packed_direction)
+{
+    return normalize(HashGridCache_unpackNormal(packed_direction));
+}
+
+float4 HashGridCache_PackVisibility(HashGridCache_Visibility visibility)
+{
+    return float4(asfloat(visibility.instance_index | (visibility.is_front_face ? 0 : 0x80000000u)),
+        asfloat(visibility.geometry_index), asfloat(visibility.primitive_index),
+        asfloat((f32tof16(visibility.barycentrics.x) << 16) | (f32tof16(visibility.barycentrics.y) << 0)));
+}
+
+// Unpacks the visibility information.
+HashGridCache_Visibility HashGridCache_UnpackVisibility(in float4 packed_visibility)
+{
+    HashGridCache_Visibility visibility;
+    visibility.is_front_face   = !((asuint(packed_visibility.x) & 0x80000000u) != 0);
+    visibility.instance_index  = (asuint(packed_visibility.x) & 0x7FFFFFFFu);
+    visibility.geometry_index  = asuint(packed_visibility.y);
+    visibility.primitive_index = asuint(packed_visibility.z);
+    visibility.barycentrics.x  = f16tof32(asuint(packed_visibility.w) >> 16);
+    visibility.barycentrics.y  = f16tof32(asuint(packed_visibility.w) & 0xFFFFu);
+    return visibility;
+}
+
+uint HashGridCache_PackColor(float3 albedo)
+{
+    return HashGridCache_packColor(albedo);
+}
+
+float3 HashGridCache_UnpackColor(uint packed)
+{
+    return HashGridCache_unpackColor(packed);
+}
+
+// Packs the evaluated brdf and pdf for multibounce lookups.
+uint2 HashGridCache_PackBRDF(in float3 brdf, float pdf)
+{
+    return HashGridCache_packHalf4(float4(brdf, pdf));
+}
+
+// Unpacks the direction used for looking up the hash grid.
+float4 HashGridCache_UnpackBRDF(in uint2 packed_data)
+{
+    return HashGridCache_unpackHalf4(packed_data);
+}
+
+float3 HashGridCache_HeatColor(float heatValue)
+{
+    // 0 -> Red, 0.5 -> Blue, 1.0 -> Green
+    float3 heatColor;
+    heatColor.g = smoothstep(0.5f, 0.8f, heatValue);
+    if (heatValue > 0.5f)
+        heatColor.b = smoothstep(1.0f, 0.5f, heatValue);
+    else
+        heatColor.b = smoothstep(0.0f, 0.5f, heatValue);
+    heatColor.r = smoothstep(1.0f, 0.0f, heatValue);
+    return heatColor;
+}
+
+void HashGridCache_FilteredRadianceIndirect(uint cell_index_mip0, bool debug_mip_level, out float4 indirect_radiance)
+{
+    uint2 cell_offset_mip0;
+    uint  tile_index = HashGridCache_CellOffsetMip0(cell_index_mip0, cell_offset_mip0);
+    uint  cell_index_mip1 = g_HashGridCacheConstants.size_tile_mip1 > 0 ? HashGridCache_CellIndex(cell_offset_mip0, tile_index, 1) : kGI1_InvalidId;
+    uint  cell_index_mip2 = g_HashGridCacheConstants.size_tile_mip2 > 0 ? HashGridCache_CellIndex(cell_offset_mip0, tile_index, 2) : kGI1_InvalidId;
+    uint  cell_index_mip3 = g_HashGridCacheConstants.size_tile_mip3 > 0 ? HashGridCache_CellIndex(cell_offset_mip0, tile_index, 3) : kGI1_InvalidId;
+
+    // Select best mip
+    bool use_mip;
+
+    // Mip 0
+    indirect_radiance = HashGridCache_UnpackRadiance(g_HashGridCache_ValueIndirectBuffer[cell_index_mip0]);
+    indirect_radiance = debug_mip_level ? float4(HashGridCache_HeatColor(1.000f), indirect_radiance.w) : indirect_radiance;
+
+    // Mip 1
+    use_mip = indirect_radiance.w < g_HashGridCacheConstants.max_multibounce_sample_count && cell_index_mip1 != kGI1_InvalidId;
+    indirect_radiance = use_mip ? HashGridCache_UnpackRadiance(g_HashGridCache_ValueIndirectBuffer[cell_index_mip1]) : indirect_radiance;
+    indirect_radiance = debug_mip_level && use_mip ? float4(HashGridCache_HeatColor(0.666f), indirect_radiance.w) : indirect_radiance;
+
+    // Mip 2
+    use_mip = indirect_radiance.w < g_HashGridCacheConstants.max_multibounce_sample_count && cell_index_mip2 != kGI1_InvalidId;
+    indirect_radiance = use_mip ? HashGridCache_UnpackRadiance(g_HashGridCache_ValueIndirectBuffer[cell_index_mip2]) : indirect_radiance;
+    indirect_radiance = debug_mip_level && use_mip ? float4(HashGridCache_HeatColor(0.333f), indirect_radiance.w) : indirect_radiance;
+
+    // Mip 3
+    use_mip = indirect_radiance.w < g_HashGridCacheConstants.max_multibounce_sample_count && cell_index_mip3 != kGI1_InvalidId;
+    indirect_radiance = use_mip ? HashGridCache_UnpackRadiance(g_HashGridCache_ValueIndirectBuffer[cell_index_mip3]) : indirect_radiance;
+    indirect_radiance = debug_mip_level && use_mip ? float4(HashGridCache_HeatColor(0.000f), indirect_radiance.w) : indirect_radiance;
+}
+
+void HashGridCache_FilteredRadianceDirect(uint cell_index_mip0, bool debug_mip_level, out float4 direct_radiance)
+{
+    uint2 cell_offset_mip0;
+    uint  tile_index = HashGridCache_CellOffsetMip0(cell_index_mip0, cell_offset_mip0);
+    uint  cell_index_mip1 = g_HashGridCacheConstants.size_tile_mip1 > 0 ? HashGridCache_CellIndex(cell_offset_mip0, tile_index, 1) : kGI1_InvalidId;
+    uint  cell_index_mip2 = g_HashGridCacheConstants.size_tile_mip2 > 0 ? HashGridCache_CellIndex(cell_offset_mip0, tile_index, 2) : kGI1_InvalidId;
+    uint  cell_index_mip3 = g_HashGridCacheConstants.size_tile_mip3 > 0 ? HashGridCache_CellIndex(cell_offset_mip0, tile_index, 3) : kGI1_InvalidId;
+
+    // Select best mip
+    bool use_mip;
+
+    // Mip 0
+    direct_radiance = HashGridCache_UnpackRadiance(g_HashGridCache_ValueBuffer[cell_index_mip0]);
+    direct_radiance = debug_mip_level ? float4(HashGridCache_HeatColor(1.000f), direct_radiance.w) : direct_radiance;
+
+    // Mip 1
+    use_mip = direct_radiance.w < g_HashGridCacheConstants.max_sample_count && cell_index_mip1 != kGI1_InvalidId;
+    direct_radiance = use_mip ? HashGridCache_UnpackRadiance(g_HashGridCache_ValueBuffer[cell_index_mip1]) : direct_radiance;
+    direct_radiance = debug_mip_level && use_mip ? float4(HashGridCache_HeatColor(0.666f), direct_radiance.w) : direct_radiance;
+
+    // Mip 2
+    use_mip = direct_radiance.w < g_HashGridCacheConstants.max_sample_count && cell_index_mip2 != kGI1_InvalidId;
+    direct_radiance = use_mip ? HashGridCache_UnpackRadiance(g_HashGridCache_ValueBuffer[cell_index_mip2]) : direct_radiance;
+    direct_radiance = debug_mip_level && use_mip ? float4(HashGridCache_HeatColor(0.333f), direct_radiance.w) : direct_radiance;
+
+    // Mip 3
+    use_mip = direct_radiance.w < g_HashGridCacheConstants.max_sample_count && cell_index_mip3 != kGI1_InvalidId;
+    direct_radiance = use_mip ? HashGridCache_UnpackRadiance(g_HashGridCache_ValueBuffer[cell_index_mip3]) : direct_radiance;
+    direct_radiance = debug_mip_level && use_mip ? float4(HashGridCache_HeatColor(0.000f), direct_radiance.w) : direct_radiance;
+}
+#endif // HASH_GRID_CACHE_HLSL

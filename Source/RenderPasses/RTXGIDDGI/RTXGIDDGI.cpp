@@ -75,6 +75,11 @@ Properties RTXGIDDGI::getProperties() const
     Properties p;
     p["worldCache"] = mOptions.worldCache;
     p["sharc"] = mOptions.sharc;
+    p["amdGI12"] = mOptions.amdGI12;
+    p["amdGI12NativeGather"] = mOptions.amdGI12NativeGather;
+    p["amdGI12Diagnostics"] = mOptions.amdGI12Diagnostics;
+    p["amdGI12Resampling"] = mOptions.amdGI12Resampling; p["amdGI12Multibounce"] = mOptions.amdGI12Multibounce; p["amdGI12Feedback"] = mOptions.amdGI12Feedback;
+    p["amdGI12BucketBits"] = mOptions.amdGI12BucketBits; p["amdGI12TilesPerBucketBits"] = mOptions.amdGI12TilesPerBucketBits;
     p["kajiya"] = mOptions.kajiya;
     p["kajiyaDiagnostics"] = mOptions.kajiyaDiagnostics;
     p["kajiyaLinearSH"] = mOptions.kajiyaLinearSH;
@@ -175,6 +180,14 @@ void RTXGIDDGI::setProperties(const Properties& properties)
                            name != "wrcCellsLod" && name != "wrcCellsOpacity";
         if (name == "worldCache") next.worldCache = value;
         else if (name == "sharc") next.sharc = value;
+        else if (name == "amdGI12") next.amdGI12 = value;
+        else if (name == "amdGI12NativeGather") next.amdGI12NativeGather = value;
+        else if (name == "amdGI12Diagnostics") next.amdGI12Diagnostics = value;
+        else if (name == "amdGI12Resampling") next.amdGI12Resampling = value;
+        else if (name == "amdGI12Multibounce") next.amdGI12Multibounce = value;
+        else if (name == "amdGI12Feedback") next.amdGI12Feedback = value;
+        else if (name == "amdGI12BucketBits") next.amdGI12BucketBits = value;
+        else if (name == "amdGI12TilesPerBucketBits") next.amdGI12TilesPerBucketBits = value;
         else if (name == "kajiya") next.kajiya = value;
         else if (name == "kajiyaDiagnostics") next.kajiyaDiagnostics = value;
         else if (name == "kajiyaLinearSH") next.kajiyaLinearSH = value;
@@ -327,8 +340,6 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         next.wrcTableSize != mOptions.wrcTableSize || next.wrcMaxAge != mOptions.wrcMaxAge ||
         next.wrcShadeSamples != mOptions.wrcShadeSamples || next.wrcBypassSharing != mOptions.wrcBypassSharing)
         mResetPending = mWrcResetPending = true;
-    if (next.halfResolutionGather != mOptions.halfResolutionGather || next.restirGather != mOptions.restirGather ||
-        next.finalGather != mOptions.finalGather || next.enableGI != mOptions.enableGI || next.restirFullResolution != mOptions.restirFullResolution) requestRecompile();
     FALCOR_CHECK(next.restirSpatialSamples <= 16 && next.restirIntegrateSamples >= 1 && next.restirIntegrateSamples <= 16, "ReSTIR sample counts must be within 0..16 (integration >=1).");
     FALCOR_CHECK(std::isfinite(next.restirSpatialRadius) && next.restirSpatialRadius >= 1.f && next.restirSpatialRadius <= 64.f, "ReSTIR spatial radius must be 1..64.");
     FALCOR_CHECK(next.restirHistoryLength >= 1 && next.restirHistoryLength <= 32, "ReSTIR history length must be 1..32 candidates.");
@@ -341,7 +352,23 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         std::isfinite(next.worldCacheDensity) && next.worldCacheDensity >= 1.f && next.worldCacheDensity <= 63.f,
         "Invalid WorldCache settings.");
     FALCOR_CHECK(std::isfinite(next.sharcSceneScale) && next.sharcSceneScale >= 1.f && next.sharcSceneScale <= 63.f, "Invalid SHaRC scale.");
-    FALCOR_CHECK(!(next.kajiya && next.sharc), "Kajiya and SHaRC are mutually exclusive.");
+    FALCOR_CHECK(uint32_t(next.amdGI12)+uint32_t(next.kajiya)+uint32_t(next.sharc)<=1, "AMD GI12, Kajiya and SHaRC are mutually exclusive.");
+    FALCOR_CHECK(next.amdGI12BucketBits>=4 && next.amdGI12BucketBits<=16 && next.amdGI12TilesPerBucketBits<=5 && next.amdGI12BucketBits+next.amdGI12TilesPerBucketBits<=20, "Invalid explicit AMD GI12 capacity exponents.");
+    if (next.amdGI12)
+    {
+        FALCOR_CHECK(next.gatherDiffuse && !next.gatherSpecular, "AMD GI12 supports diffuse-only interpolation/FG.");
+        FALCOR_CHECK(next.amdGI12NativeGather || next.commonCacheGather, "AMD GI12 shared FG comparison requires commonCacheGather.");
+        if (next.amdGI12NativeGather)
+        {
+            FALCOR_CHECK(next.update, "AMD GI12 native gather requires update=true: screen-probe history and camera reprojection cannot be frozen with world-cache training.");
+            next.useRTXDI=false; // External full direct would double count probe sky/emission.
+            // Native output is irradiance interpolation, never another FG ray.
+            next.finalGather=false; next.halfResolutionGather=false; next.restirGather=false;
+        }
+        FALCOR_CHECK(!next.amdGI12Resampling && !next.amdGI12Feedback, "AMD GI12 resampling/temporal feedback are not yet supported; defaults false are required.");
+        next.worldCache=true;
+    }
+    if(next.amdGI12 != mOptions.amdGI12 || next.amdGI12Multibounce != mOptions.amdGI12Multibounce) { mAmdGI12 = AmdGI12State{}; mRebuildPrograms=true; mResetPending=true; }
     if (next.kajiya)
     {
         FALCOR_CHECK(next.commonCacheGather && next.gatherDiffuse && !next.gatherSpecular,
@@ -350,7 +377,7 @@ void RTXGIDDGI::setProperties(const Properties& properties)
     }
     if (next.sharc) next.worldCache = true;
     if (next.sharc && next.sharcSceneScale != mOptions.sharcSceneScale) mWorldCacheReset = true;
-    if (next.worldCache) { next.finalGather = true; next.restirGather = false; next.showProbes = false; next.useWRC = false; next.showWrcCells = false; }
+    if (next.worldCache) { next.finalGather = !(next.amdGI12 && next.amdGI12NativeGather); next.restirGather = false; next.showProbes = false; next.useWRC = false; next.showWrcCells = false; }
     if (next.worldCache != mOptions.worldCache || next.sharc != mOptions.sharc || next.kajiya != mOptions.kajiya ||
         (next.sharc && next.sharcCompact != mOptions.sharcCompact))
     {
@@ -365,6 +392,11 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         "Invalid UE World Cache clipmap/continuation settings.");
     if (next.worldCacheFirstRadius != mOptions.worldCacheFirstRadius || next.worldCacheResolution != mOptions.worldCacheResolution)
         mWorldCacheReset = true;
+    // Compare normalized options: native gather may force half/FG off above.
+    if (next.halfResolutionGather != mOptions.halfResolutionGather || next.restirGather != mOptions.restirGather ||
+        next.finalGather != mOptions.finalGather || next.enableGI != mOptions.enableGI ||
+        next.restirFullResolution != mOptions.restirFullResolution || next.amdGI12NativeGather != mOptions.amdGI12NativeGather)
+        requestRecompile();
     mRestirResetPending |= refreshLighting;
     if (next.kajiyaDiagnostics != mOptions.kajiyaDiagnostics) mKjDiagnosticsEnabled = false;
     mOptions = next;
@@ -391,6 +423,7 @@ void RTXGIDDGI::setScene(RenderContext* context, const ref<Scene>& scene)
     for (uint32_t i = 0; i < 32; ++i) { mpProbeCapturePrograms[i] = nullptr; mpProbeCaptureVariables[i] = nullptr; }
     mpProbeCaptureProgram = nullptr; mpProbeCaptureVars = nullptr; mpProbeCaptureCull = nullptr; mpProbeMeshBounds = nullptr; mpProbeCaptureCompare = nullptr; mpProbeCaptureReference = nullptr; mpProbeCaptureDifference = nullptr;
     mpScene = scene;
+    mAmdGI12 = AmdGI12State{};
     mWorldCacheReset = true;
     mKjReset = true;
     mpRestirInitial = mpRestirTemporal = mpRestirSpatial = mpRestirHistory = nullptr;
@@ -426,6 +459,7 @@ void RTXGIDDGI::onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags
     if (is_set(flags, U::RecompileNeeded | U::GeometryChanged))
     {
         mRebuildPrograms = true;
+        mAmdGI12.passes.clear(); mAmdGI12.reset = true;
         mKjReset = true;
         if (!mOptions.worldCache || mOptions.sharc) mResetPending = true;
     }
@@ -482,6 +516,9 @@ void RTXGIDDGI::buildRayProgram(RayProgram& ray, const char* shader, const char*
 
 void RTXGIDDGI::createPrograms()
 {
+    // Compute passes capture scene shader modules/type conformances too.
+    mAmdGI12.passes.clear();
+    mAmdGI12.reset = true;
     for (uint32_t i = 0; i < 32; ++i) { mpProbeCapturePrograms[i] = nullptr; mpProbeCaptureVariables[i] = nullptr; }
     mpProbeCaptureProgram = nullptr; mpProbeCaptureVars = nullptr; mpProbeCaptureCull = nullptr; mpProbeMeshBounds = nullptr; mpProbeCaptureCompare = nullptr; mpProbeCaptureReference = nullptr; mpProbeCaptureDifference = nullptr;
     buildRayProgram(mTrace, kRayShader, "traceProbes");
@@ -915,9 +952,12 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     bool mathChanged = ray.program->addDefine("DDGI_HOIST_NORMAL_OCT",mOptions.hoistNormalOct ? "1" : "0");
     mathChanged |= ray.program->addDefine("DDGI_SKIP_DIRECTION_NORMALIZE",mOptions.skipDirectionNormalize ? "1" : "0");
     bool tetraChanged = ray.program->addDefine("DDGI_TETRAHEDRAL", mOptions.tetrahedralInterpolation ? "1" : "0");
-    bool changed = ray.program->addDefine("LUMEN_WORLD_CACHE", mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya ? "1" : "0");
+    bool changed = ray.program->addDefine("LUMEN_WORLD_CACHE", mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && !mOptions.amdGI12 ? "1" : "0");
     changed |= tetraChanged || mathChanged || rasterChanged;
     changed |= ray.program->addDefine("SHARC_CACHE", mOptions.sharc ? "1" : "0");
+    changed |= ray.program->addDefine("AMD_GI12_CACHE", mOptions.amdGI12 ? "1" : "0");
+    changed |= ray.program->addDefine("AMD_GI12_NATIVE_GATHER", mOptions.amdGI12 && mOptions.amdGI12NativeGather ? "1" : "0");
+    changed |= ray.program->addDefine("AMD_GI12_DIAGNOSTICS", mOptions.amdGI12 && mOptions.amdGI12Diagnostics ? "1" : "0");
     changed |= ray.program->addDefine("KAJIYA_CACHE", mOptions.kajiya ? "1" : "0");
     changed |= ray.program->addDefine("KAJIYA_DIAGNOSTICS", mOptions.kajiyaDiagnostics ? "1" : "0");
     changed |= ray.program->addDefine("HASH_GRID_COMPACT", mOptions.sharcCompact ? "1" : "0");
@@ -957,7 +997,8 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
         mpSampleGenerator->bindShaderData(ray.vars->getRootVar());
     }
     auto root = ray.vars->getRootVar();
-    if (mOptions.kajiya) bindKajiya(root);
+    if (mOptions.amdGI12) bindAmdGI12(root);
+    else if (mOptions.kajiya) bindKajiya(root);
     else if (mOptions.sharc) bindSharc(root);
     else if (mOptions.worldCache) bindWorldCache(root, &ray == &mWorldCacheTrace ? 2u : 0u);
     if (useWrcLookup) bindWrcLookup(root);
@@ -1162,7 +1203,8 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
         mpEnvMapSampler = std::make_unique<EnvMapSampler>(mpDevice, EnvMap::create(mpDevice, safeTexture));
     }
     if (mRebuildPrograms) createPrograms();
-    if (mOptions.kajiya) prepareKajiya(context);
+    if (mOptions.amdGI12) prepareAmdGI12(context,data);
+    else if (mOptions.kajiya) prepareKajiya(context);
     else if (mOptions.sharc) prepareSharc(context);
     else if (mOptions.worldCache) prepareWorldCache(context);
     else
@@ -1173,9 +1215,10 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
         mProbeBatchCount = mOptions.batchProbeUpdates ? std::min(mOptions.probesPerFrame, mOptions.wrapProbeBatches ? total : total - mProbeCursor) : total;
         uploadConstants();
     }
-    if (mOptions.kajiya && mOptions.update) updateKajiya(context, data);
+    if (mOptions.amdGI12 && mOptions.update) updateAmdGI12(context,data);
+    else if (mOptions.kajiya && mOptions.update) updateKajiya(context, data);
     else if (mOptions.sharc && mOptions.update) updateSharc(context, data);
-    else if (mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && (mOptions.update || mWCNeedsFill)) updateWorldCache(context, data);
+    else if (mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && !mOptions.amdGI12 && (mOptions.update || mWCNeedsFill)) updateWorldCache(context, data);
     if (!mOptions.worldCache && mOptions.update)
     {
         FALCOR_PROFILE(context, "ProbeUpdate");
@@ -1314,6 +1357,48 @@ Properties RTXGIDDGI::getStats() const
         stats["sharcStaleAge"] = 60u;
         stats["sharcMaterialDemodulation"] = true;
     }
+    stats["amdGI12"] = mOptions.amdGI12;
+    stats["amdGI12Updates"] = mAmdGI12.frame;
+    stats["amdGI12AllocatedBufferBytes"] = mAmdGI12.allocatedBytes;
+    stats["amdGI12AllocatedTextureBytes"] = mAmdGI12.allocatedTextureBytes;
+    stats["amdGI12AllocatedBytes"] = mAmdGI12.allocatedBytes+mAmdGI12.allocatedTextureBytes; // Resource payload, excludes driver/PrefixSum internal heaps.
+    stats["amdGI12DiagnosticsEnabled"] = mOptions.amdGI12 && mOptions.amdGI12Diagnostics;
+    if(mOptions.amdGI12 && mOptions.amdGI12Diagnostics && mAmdGI12.frame>0)
+    {
+        const auto& a=mAmdGI12;
+        auto count=[&](uint32_t slot) { uint32_t n=0; a.hashUint[slot]->getBlob(&n,0,4); return n; };
+        stats["amdGI12PrimaryVisibility"]=count(7); stats["amdGI12SecondaryVisibility"]=count(8);
+        stats["amdGI12ShadowRays"]=count(12); stats["amdGI12ResolveCount"]=count(13); stats["amdGI12UpdateTiles"]=count(4);
+        const uint32_t completed=a.ping^1u, live=count(15+completed);
+        stats["amdGI12LiveTiles"]=live;
+        uint32_t fg[8]={}; a.buffers.at("g_AmdGI12Diagnostics")->getBlob(fg,0,sizeof(fg));
+        const char* names[]={"amdGI12QueryEligible","amdGI12EmissionBypass","amdGI12DegenerateSegment","amdGI12FindCellMiss","amdGI12ZeroSampleFallback","amdGI12CacheHits","amdGI12LocalFallback","amdGI12IndirectHits"};
+        for(uint32_t i=0;i<8;++i) stats[names[i]]=fg[i];
+        uint32_t sampled=std::min(live,16u), directValid=0, indirectValid=0, nonfinite=0;
+        float maxDirectSamples=0.f,maxIndirectSamples=0.f;
+        std::vector<uint32_t> tiles(sampled);
+        if(sampled) a.hashUint[17+completed]->getBlob(tiles.data(),0,sampled*4);
+        for(uint32_t tile:tiles)
+        {
+            FALCOR_CHECK(tile<a.tiles,"AMD GI12 diagnostic live tile out of bounds.");
+            uint2 direct[85],indirect[85];
+            a.hashUint2[0]->getBlob(direct,uint64_t(tile)*85*8,sizeof(direct));
+            a.hashUint2[1]->getBlob(indirect,uint64_t(tile)*85*8,sizeof(indirect));
+            for(uint32_t c=0;c<64;++c) // mip0 only, not aggregate mip sample counts
+            {
+                float4 d= float4(math::f16tof32(direct[c].x),math::f16tof32(direct[c].x>>16),math::f16tof32(direct[c].y),math::f16tof32(direct[c].y>>16));
+                float4 in= float4(math::f16tof32(indirect[c].x),math::f16tof32(indirect[c].x>>16),math::f16tof32(indirect[c].y),math::f16tof32(indirect[c].y>>16));
+                if(!std::isfinite(d.x)||!std::isfinite(d.y)||!std::isfinite(d.z)||!std::isfinite(d.w)||!std::isfinite(in.x)||!std::isfinite(in.y)||!std::isfinite(in.z)||!std::isfinite(in.w)) ++nonfinite;
+                if(d.w>0.f) ++directValid; if(in.w>0.f) ++indirectValid;
+                maxDirectSamples=std::max(maxDirectSamples,d.w); maxIndirectSamples=std::max(maxIndirectSamples,in.w);
+            }
+        }
+        stats["amdGI12SampledTiles"]=sampled; stats["amdGI12SampledMip0Cells"]=sampled*64;
+        stats["amdGI12SampledDirectValid"]=directValid; stats["amdGI12SampledIndirectValid"]=indirectValid;
+        stats["amdGI12SampledNonfinite"]=nonfinite; stats["amdGI12MaxDirectSamples"]=maxDirectSamples; stats["amdGI12MaxIndirectSamples"]=maxIndirectSamples;
+    }
+    stats["amdGI12BucketBits"] = mOptions.amdGI12BucketBits; stats["amdGI12TilesPerBucketBits"] = mOptions.amdGI12TilesPerBucketBits;
+    stats["amdGI12MaxRays"] = mAmdGI12.maxRays; stats["amdGI12Tiles"] = mAmdGI12.tiles; stats["amdGI12Cells"] = mAmdGI12.cells;
     stats["kajiya"] = mOptions.kajiya;
     stats["kajiyaDiagnosticsEnabled"] = mOptions.kajiya && mOptions.kajiyaDiagnostics;
     if (mOptions.kajiya && mpKjMeta)
@@ -1328,7 +1413,7 @@ Properties RTXGIDDGI::getStats() const
         stats["kajiyaCapacity"] = 65536u; stats["kajiyaCascades"] = 12u;
     }
     stats["worldCacheUpdates"] = mWorldCacheFrames;
-    if (mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && mpWCStats)
+    if (mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && !mOptions.amdGI12 && mpWCStats)
     {
         uint32_t counters[4] = {};
         mpWCStats->getBlob(counters, 0, sizeof(counters));
@@ -1463,7 +1548,7 @@ Properties RTXGIDDGI::getStats() const
             }
         }
     }
-    if (mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && mpWCLighting && !mWorldCacheReset)
+    if (mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && !mOptions.amdGI12 && mpWCLighting && !mWorldCacheReset)
     {
         std::vector<uint32_t> lighting(1u << 20);
         mpWCLighting->getBlob(lighting.data(), 0, lighting.size() * sizeof(uint32_t));

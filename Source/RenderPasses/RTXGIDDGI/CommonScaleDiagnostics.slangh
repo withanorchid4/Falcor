@@ -1,0 +1,10 @@
+// Opt-in per-frame histogram of actual key-request levels, NOT unique resident cells.
+#ifndef COMMON_SCALE_DIAGNOSTICS
+#define COMMON_SCALE_DIAGNOSTICS
+cbuffer CommonScaleDiagnosticsCB { uint gCommonScaleDiagnostics; };
+RWStructuredBuffer<uint> gCommonScaleStats;
+void commonScaleRecord(uint level)
+{
+    if (gCommonScaleDiagnostics != 0u) InterlockedAdd(gCommonScaleStats[min(level,32u)],1u);
+}
+#endif

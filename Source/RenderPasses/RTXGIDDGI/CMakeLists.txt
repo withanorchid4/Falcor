@@ -3,6 +3,7 @@ include(${PROJECT_SOURCE_DIR}/cmake/sharc.cmake)
 
 add_plugin(RTXGIDDGI)
 target_sources(RTXGIDDGI PRIVATE
+    CommonScaleDiagnostics.slangh
     AmdGI12Cache.cpp
     AmdGI12Shared.slangh
     AmdGI12Scene.slang
@@ -22,6 +23,11 @@ target_sources(RTXGIDDGI PRIVATE
     SharcCache.slang
     SharcCache.cs.slang
     SharcTrace.slang
+    CacheResourceAccounting.cpp
+    CacheQueryReplay.cpp
+    CacheQueryReplay.cs.slang
+    WorldCacheDenseEvaluate.cpp
+    WorldCacheDenseEvaluate.cs.slang
     LumenWorldCache.cpp
     LumenWorldCache.slang
     LumenWorldCache.cs.slang

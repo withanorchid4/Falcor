@@ -36,6 +36,14 @@ public:
     uint32_t getUpdatedFrames() const { return mUpdatedFrames; }
     const std::string& getStatus() const { return mStatus; }
     Properties getStats() const;
+    // Unique selected-backend Buffer/Texture payload capacity; no GPU readback.
+    Properties getCacheResourceStats() const;
+    ref<Texture> evaluateWorldCache(uint32_t samples = 64, uint32_t width = 320, uint32_t height = 180, uint32_t sequence = 0, const std::string& outputPath = "");
+    // Pure persistent component: WC/SHaRC outgoing total, Kajiya indirect SH * B albedo.
+    ref<Texture> evaluateCache(uint32_t samples = 64, uint32_t width = 320, uint32_t height = 180, uint32_t sequence = 0, const std::string& outputPath = "");
+    Properties benchmarkCacheQueries(uint32_t width = 320, uint32_t height = 180, uint32_t samples = 64, uint32_t sequence = 0,
+        uint32_t warmups = 8, uint32_t repetitions = 21, uint32_t batch = 8);
+    Properties getWorldCacheFingerprint() const;
     Properties getProbeCaptureStats() const;
     Properties getProbePipelineStats() const;
 
@@ -83,6 +91,12 @@ private:
         bool sharcCompact = false; // Native SDK 32-bit hash keys; false preserves the 64-bit baseline.
         bool sharcLocalOnlyGather = false; // Query only the gather hit; cache misses use local emission/direct lighting.
         bool commonCacheGather = true; // Native WC/SHaRC updates, shared raw B lookup/local fallback; no continuation.
+        // Explicit spatial-scale experiment; cache representations and temporal histories stay native.
+        bool commonScaleEnabled = false;
+        bool preserveLightHistory = false; // Opt-in light-step experiment, independent of spatial scale.
+        bool commonScaleDiagnostics = false; // Key-request level histograms; getStats synchronizes. Off for timings.
+        float commonMinCell = .128f, commonFirstRadius = 1.792f;
+        uint32_t sharcUpdateDownsample = 5, kajiyaUpdateStride = 1, amdGI12UpdateStride = 1;
         float sharcSceneScale = 20.f;
         uint32_t worldCacheDownsample = 8, worldCacheBounces = 3, worldCacheHistory = 16;
         float worldCacheDensity = 20.f, worldCacheMaxIntensity = 40.f;
@@ -214,6 +228,8 @@ private:
     uint2 mWCPathDim = uint2(0);
     uint32_t mWCMaxVertices = 0, mWCDownsample = 8;
     float3 mWCCacheOrigin = float3(0.f);
+    ref<Buffer> mpCommonScaleStats; // 32 requested levels + overflowed level requests, per frame.
+    void bindCommonScaleDiagnostics(const ShaderVar& root);
     bool mWorldCacheReset = true, mWCNeedsFill = true;
     uint32_t mWorldCacheFrames = 0;
     void buildRayProgram(RayProgram& ray, const char* shader, const char* entry);

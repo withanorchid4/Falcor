@@ -3,6 +3,7 @@
 // Native layout: RGB L1 SH, 16 reservoirs, four float4 planes per entry.
 #ifndef FALCOR_KAJIYA_CACHE
 #define FALCOR_KAJIYA_CACHE
+#include "CommonScaleDiagnostics.slangh"
 #ifndef KAJIYA_DIAGNOSTICS
 #define KAJIYA_DIAGNOSTICS 0
 #endif
@@ -19,6 +20,10 @@ cbuffer KajiyaCB
     uint gKjFrame;
     uint gKjLinearSH;
     uint gKjMutationEnabled;
+    uint gKjCommonScale;
+    float gKjMinCell;
+    float gKjFirstRadius;
+    uint gKjUpdateStride;
     int4 gKjOrigin[12];
     int4 gKjScroll[12];
 }
@@ -28,9 +33,12 @@ uint kjHash(uint x)
 }
 uint kjNext(inout uint r) { uint v = r; r = kjHash(r); return v; }
 float kjRandom(inout uint r) { return asfloat((kjNext(r) & 0x007fffffu) | 0x3f800000u) - 1.f; }
-float kjDiameter(uint c) { return .02f * (1u << c); }
+float kjDiameter(uint c) { return gKjMinCell * (1u << c); }
+bool kjUpdateSelected(uint entry) { return entry % gKjUpdateStride == gKjFrame % gKjUpdateStride; }
 uint kjCascade(float3 p)
 {
+    if (gKjCommonScale != 0u)
+        return uint(max(0.f, floor(log2(max(2.f*distance(p,gKjCenter)/gKjFirstRadius,1e-30f)))));
     float3 q = abs((p - gKjCenter) / .02f);
     return uint(clamp(ceil(max(0.f, log2(max(q.x, max(q.y, q.z)) / 15.f))), 0.f, 11.f));
 }
@@ -38,7 +46,13 @@ uint kjCellIndex(uint3 p, uint c) { return p.x + 32u * p.y + 1024u * p.z + 32768
 uint kjCoord(float3 p, float3 n, out uint c, out uint3 coord)
 {
     c = kjCascade(p);
-    coord = uint3(clamp(int3(floor((p + n * kjDiameter(c) * .5f) / kjDiameter(c))) - gKjOrigin[c].xyz, int3(0), int3(31)));
+    commonScaleRecord(c);
+    coord = 0u;
+    if (gKjCommonScale != 0u && c >= 12u) return 0xffffffffu;
+    int3 local = int3(floor((p + n * kjDiameter(c) * .5f) / kjDiameter(c))) - gKjOrigin[c].xyz;
+    // Never alias an out-of-range shared-scale query onto a border cell.
+    if (gKjCommonScale != 0u && (any(local < 0) || any(local > 31))) return 0xffffffffu;
+    coord = uint3(clamp(local, int3(0), int3(31)));
     return kjCellIndex(coord, c);
 }
 float4 kjPack(float3 p, float3 n)
@@ -109,6 +123,13 @@ bool kjLookup(float3 from, float3 p, float3 n, uint rank, bool precise, inout ui
     value = 0.f;
     uint cascade; uint3 coord;
     uint cell = kjCoord(p,n,cascade,coord);
+    if (cell == 0xffffffffu)
+    {
+#if KAJIYA_DIAGNOSTICS
+        InterlockedAdd(gKjStats[8],1u); // bounded clipmap miss, not pool overflow
+#endif
+        return false;
+    }
     uint2 meta = gKjGrid.Load2(cell * 8u);
     int3 scroll = gKjScroll[cascade].xyz;
     bool3 scrolled = (scroll > 0) & (int3(coord) + scroll >= 32) | (scroll <= 0) & (int3(coord) < -scroll);

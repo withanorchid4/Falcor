@@ -94,7 +94,11 @@ void resetEntries(uint i:SV_DispatchThreadID)
 void sumIrradiance(uint i:SV_DispatchThreadID)
 {
     if(i>=gKjMeta.Load(0u))return;
-    uint e=gKjActive[i]; float4 r=0.f,g=0.f,b=0.f; float count=0.f;
+    uint e=gKjActive[i];
+    // Untraced entries must neither publish cold black nor re-blend stale samples.
+    // Age/compaction still advance every frame; stride1 selects every entry.
+    if(!kjUpdateSelected(e))return;
+    float4 r=0.f,g=0.f,b=0.f; float count=0.f;
     for(uint bin=0u;bin<16u;++bin)
     {
         uint a=e*64u+bin; KjReservoir reservoir=kjReservoir(gKjAux[a]);

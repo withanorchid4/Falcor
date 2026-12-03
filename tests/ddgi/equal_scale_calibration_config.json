@@ -1,0 +1,9 @@
+{
+ "output":"C:/workspace/1116GitFalcor/Falcor/build/equal-scale-gi-20261202/calibration0",
+ "methods":["worldcache","sharc","kajiya","amdgi12"],
+ "budgets":{},
+ "scenes":[
+  {"id":"sponza","path":"C:/workspace/1116GitFalcor/Falcor/scripts/scenes/SponzaLambert.pyscene","sun":"Atrium Sun"},
+  {"id":"emerald","path":"C:/workspace/1116GitFalcor/Falcor/scripts/scenes/EmeraldSquareLambert.pyscene","sun":"Day"}
+ ]
+}

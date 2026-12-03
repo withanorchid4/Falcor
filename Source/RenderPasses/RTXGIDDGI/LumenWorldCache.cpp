@@ -135,7 +135,8 @@ void RTXGIDDGI::bindWorldCache(const ShaderVar& root,uint32_t stage)
     if(stage==2u || stage==4u || stage==5u) {root["gWCEntry"]=mpWCEntry;root["gWCAlbedo"]=mpWCAlbedo;}
     if(stage==4u || stage==5u) root["gWCDirect"]=mpWCDirect;
     if(stage>=1u && stage<=3u) {root["gWCLastRay"]=mpWCLastRay;root["gWCLastVertex"]=mpWCLastVertex;}
-    float cell=2.f*mOptions.worldCacheFirstRadius/float(mOptions.worldCacheResolution);
+    float cell=mOptions.commonScaleEnabled ? mOptions.commonMinCell : 2.f*mOptions.worldCacheFirstRadius/float(mOptions.worldCacheResolution);
+    const float first=mOptions.commonScaleEnabled ? mOptions.commonFirstRadius : mOptions.worldCacheFirstRadius;
     float3 camera=mpScene->getCamera()->getPosition(), snapped;
     int3 coord;
     for (uint32_t axis=0;axis<3;++axis)
@@ -144,13 +145,14 @@ void RTXGIDDGI::bindWorldCache(const ShaderVar& root,uint32_t stage)
         coord[axis]=int32_t(uint32_t(int64_t(c)));
         snapped[axis]=float(c*double(cell));
     }
+    bindCommonScaleDiagnostics(root);
     auto cb=root["WorldCacheCB"];
     cb["gWCSize"]=kEntries; cb["gWCDownsample"]=mWCDownsample;
     cb["gWCBounces"]=mOptions.worldCacheBounces; cb["gWCHistory"]=mOptions.worldCacheHistory;
     cb["gWCMaxAge"]=64u; cb["gWCFilter"]=mOptions.worldCacheFilter?1u:0u;
     cb["gWCMinCell"]=cell; cb["gWCMaxIntensity"]=mOptions.worldCacheMaxIntensity;
     cb["gWCCamera"]=mWCCacheOrigin;
-    cb["gWCDistanceScaleSq"]=4.f/(mOptions.worldCacheFirstRadius*mOptions.worldCacheFirstRadius);
+    cb["gWCDistanceScaleSq"]=4.f/(first*first);
     cb["gWCSnappedCamera"]=snapped; cb["gWCSnappedCell"]=coord;
     cb["gWCFrame"]=mWorldCacheFrames;
     cb["gWCMaxCellOffset"]=mOptions.worldCacheResolution/2u+1u+8u;

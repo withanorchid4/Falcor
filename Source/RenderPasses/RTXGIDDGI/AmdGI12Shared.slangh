@@ -27,6 +27,13 @@ This is a shader interface, NOT a runnable GI-1.2 backend.
 #define AMD_GI12_SHARED_SLANGH
 
 #define kGI1_InvalidId 0xFFFFFFFFu
+cbuffer AmdScaleExperimentCB
+{
+    uint gAmdCommonScale;
+    float gAmdCommonMin;
+    float gAmdCommonFirst;
+    uint gAmdUpdateStride;
+};
 
 enum ScreenProbesDebugModes
 {

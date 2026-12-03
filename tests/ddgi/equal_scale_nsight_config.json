@@ -1,0 +1,53 @@
+{
+  "output": "C:/workspace/1116GitFalcor/Falcor/build/equal-scale-gi-20261202/nsight",
+  "warmup_presents": 8192,
+  "workload_script": "equal_scale_nsight.py",
+  "methods": [
+    "worldcache",
+    "sharc",
+    "kajiya",
+    "amdgi12"
+  ],
+  "properties": {
+    "sponza": {
+      "worldcache": {
+        "worldCacheDownsample": 8
+      },
+      "sharc": {
+        "sharcUpdateDownsample": 5
+      },
+      "kajiya": {
+        "kajiyaUpdateStride": 8
+      },
+      "amdgi12": {
+        "amdGI12UpdateStride": 2
+      }
+    },
+    "emerald": {
+      "worldcache": {
+        "worldCacheDownsample": 8
+      },
+      "sharc": {
+        "sharcUpdateDownsample": 5
+      },
+      "kajiya": {
+        "kajiyaUpdateStride": 8
+      },
+      "amdgi12": {
+        "amdGI12UpdateStride": 2
+      }
+    }
+  },
+  "scenes": [
+    {
+      "id": "sponza",
+      "path": "C:/workspace/1116GitFalcor/Falcor/scripts/scenes/SponzaLambert.pyscene",
+      "sun": "Atrium Sun"
+    },
+    {
+      "id": "emerald",
+      "path": "C:/workspace/1116GitFalcor/Falcor/scripts/scenes/EmeraldSquareLambert.pyscene",
+      "sun": "Day"
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "scene": "SponzaLambert",
+  "reused": true,
+  "reference_spp": 65536,
+  "sequence": "a",
+  "fixed_seed_start": 1,
+  "fixed_seed_end": 8192,
+  "samples_per_frame": 8,
+  "source_directory": "build/cache-experiment-directional50-unifiedfg-20261201/sponza/captures",
+  "reference_file": "pt-base-a-65536.Accumulate.output.0.exr",
+  "normal_file": "mask-base.Visibility.normW.0.exr",
+  "position_file": null,
+  "illumination": "Atrium Sun directional RGB50; point disabled; no environment",
+  "reference_noise_qualified": false,
+  "original_compute_seconds": null,
+  "original_compute_time_note": "Original sequence time was not independently recoverable from the saved metadata; existing checkpoint is reused.",
+  "new_pt_compute_seconds": 0,
+  "path_tracer": {"surface_bounces": 31, "diffuse_bounces": 31, "nee": true, "mis": true, "russian_roulette": false},
+  "provenance": ["sponza/snapshot/tests/ddgi/cache_experiment_full.py", "sponza/snapshot/scripts/PTReference.py"],
+  "matching_policy": "Exact current normal and position images must match the reference geometry images before scoring."
+}

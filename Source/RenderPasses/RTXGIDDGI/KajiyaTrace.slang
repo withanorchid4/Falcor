@@ -76,7 +76,7 @@ void kajiyaAccessibility()
     uint d=DispatchRaysIndex().x;
     if(d>=gKjMeta.Load(0u)*16u)return;
     uint e=gKjActive[d/16u], i=e*64u+d%16u;
-    if(gKjLife[e]>=12u)return;
+    if(gKjLife[e]>=12u || !kjUpdateSelected(e))return;
     float3 from=gKjSpatial[e].xyz, delta=gKjAux[i+32u].xyz-from;
     // Native segment is deliberately non-unit direction, t in [.001,.999].
     RayDesc ray; ray.Origin=from;ray.Direction=delta;ray.TMin=.001f;ray.TMax=.999f;
@@ -91,7 +91,9 @@ void kajiyaAccessibility()
 void kajiyaValidate()
 {
     uint d=DispatchRaysIndex().x;if(d>=gKjMeta.Load(0u)*4u)return;
-    uint e=gKjActive[d/4u],samplePayload=kjSample(e,d%4u,gKjFrame),i=e*64u+samplePayload%16u;
+    uint e=gKjActive[d/4u];
+    if(!kjUpdateSelected(e))return;
+    uint samplePayload=kjSample(e,d%4u,gKjFrame/gKjUpdateStride),i=e*64u+samplePayload%16u;
     KjReservoir r=kjReservoir(gKjAux[i]);
     if(r.M>0.f)
     {
@@ -112,7 +114,9 @@ void kajiyaValidate()
 void kajiyaTraceFresh()
 {
     uint d=DispatchRaysIndex().x;if(d>=gKjMeta.Load(0u)*4u)return;
-    uint e=gKjActive[d/4u],samplePayload=kjSample(e,d%4u,gKjFrame),i=e*64u+samplePayload%16u;
+    uint e=gKjActive[d/4u];
+    if(!kjUpdateSelected(e))return;
+    uint samplePayload=kjSample(e,d%4u,gKjFrame/gKjUpdateStride),i=e*64u+samplePayload%16u;
     float4 entry=gKjSpatial[e];
     float3 fresh=kjTrace(entry,samplePayload,gKjLife[e])*kjLimiter(entry,samplePayload);
     float freshLum=kjLuminance(fresh),sumWeight=freshLum,selectedLum=freshLum;

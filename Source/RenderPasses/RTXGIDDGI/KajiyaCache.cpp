@@ -11,7 +11,12 @@ void RTXGIDDGI::bindKajiya(const ShaderVar& root)
     root["gKjVotes"]=mpKjVotes;root["gKjActive"]=mpKjActive;root["gKjReady"]=mpKjReady;
     root["gKjSpatial"]=mpKjSpatial;root["gKjProposal"]=mpKjProposal;root["gKjSH"]=mpKjSH;
     root["gKjAux"]=mpKjAux;root["gKjStats"]=mpKjStats;
+    bindCommonScaleDiagnostics(root);
     auto cb=root["KajiyaCB"];cb["gKjCenter"]=mpScene->getCamera()->getPosition();cb["gKjFrame"]=mKjFrames;cb["gKjLinearSH"]=uint32_t(mOptions.kajiyaLinearSH);cb["gKjMutationEnabled"]=uint32_t(mOptions.update);
+    cb["gKjCommonScale"]=uint32_t(mOptions.commonScaleEnabled);
+    cb["gKjMinCell"]=mOptions.commonScaleEnabled ? mOptions.commonMinCell : .02f;
+    cb["gKjFirstRadius"]=mOptions.commonFirstRadius;
+    cb["gKjUpdateStride"]=mOptions.kajiyaUpdateStride;
     for(uint32_t c=0;c<12;++c) { cb["gKjOrigin"][c]=int4(mKjOrigin[c],0);cb["gKjScroll"][c]=int4(mKjScroll[c],0); }
 }
 void RTXGIDDGI::prepareKajiya(RenderContext* context)
@@ -26,7 +31,7 @@ void RTXGIDDGI::prepareKajiya(RenderContext* context)
         auto v=[&](uint32_t count){return mpDevice->createStructuredBuffer(16,count,flags);};
         mpKjCell=u();mpKjLife=u();mpKjPool=u();mpKjVotes=u();mpKjActive=u();mpKjReady=u();mpKjOccupancy=u();
         mpKjSpatial=v(kEntries);mpKjProposal=v(kEntries);mpKjSH=v(kEntries*3);mpKjAux=v(kEntries*64);
-        mpKjBlockSums=mpDevice->createStructuredBuffer(4,256,flags);mpKjStats=mpDevice->createStructuredBuffer(4,8,flags);
+        mpKjBlockSums=mpDevice->createStructuredBuffer(4,256,flags);mpKjStats=mpDevice->createStructuredBuffer(4,9,flags);
         mKjReset=true;
     }
     if(!mpDiagnostics)mpDiagnostics=mpDevice->createStructuredBuffer(4,4,flags);
@@ -60,7 +65,7 @@ void RTXGIDDGI::prepareKajiya(RenderContext* context)
     float3 eye=mpScene->getCamera()->getPosition();
     for(uint32_t c=0;c<12;++c)
     {
-        float d=.02f*float(1u<<c);
+        float d=(mOptions.commonScaleEnabled ? mOptions.commonMinCell : .02f)*float(1u<<c);
         int3 origin=int3(std::floor(eye.x/d),std::floor(eye.y/d),std::floor(eye.z/d))-int3(16);
         mKjScroll[c]=reset?int3(0):origin-mKjOrigin[c];mKjOrigin[c]=origin;
     }

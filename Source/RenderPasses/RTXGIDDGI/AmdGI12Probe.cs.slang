@@ -372,8 +372,16 @@ void SpawnScreenProbes(in uint did : SV_DispatchThreadID)
         return; // out of bounds
     }
 
+    if (did % gAmdUpdateStride != g_FrameIndex % gAmdUpdateStride)
+    {
+        g_ScreenProbes_ProbeSpawnScanBuffer[did] = 0u;
+        return;
+    }
     uint2 probe  = uint2(did % max_probe_spawn_width, did / max_probe_spawn_width);
-    uint2 jitter = min(ScreenProbes_CalculateHaltonSequence(g_FrameIndex) * g_ScreenProbesConstants.probe_spawn_tile_size, g_ScreenProbesConstants.probe_spawn_tile_size - 1.0f);
+    // Local update ordinal avoids stride locking to the 256-phase Halton period.
+    // Tile offset decorrelates candidates; stride1 retains the native sequence.
+    uint jitter_frame = gAmdUpdateStride == 1u ? g_FrameIndex : g_FrameIndex / gAmdUpdateStride + did * 73u;
+    uint2 jitter = min(ScreenProbes_CalculateHaltonSequence(jitter_frame) * g_ScreenProbesConstants.probe_spawn_tile_size, g_ScreenProbesConstants.probe_spawn_tile_size - 1.0f);
     uint2 seed   = min(probe * g_ScreenProbesConstants.probe_spawn_tile_size + jitter, g_BufferDimensions - 1);
 
     float3 normal       = g_GeometryNormalBuffer.Load(int3(seed, 0)).xyz;

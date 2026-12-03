@@ -2,6 +2,7 @@
 // SDK remains unmodified and is deployed by CMake from a pinned release.
 #ifndef FALCOR_SHARC_CACHE
 #define FALCOR_SHARC_CACHE
+#include "CommonScaleDiagnostics.slangh"
 #define SHARC_MATERIAL_DEMODULATION 1
 #define SHARC_SEPARATE_EMISSIVE 0
 #define SHARC_ENABLE_RESPONSIVE_LIGHTING 0
@@ -15,6 +16,7 @@ cbuffer SharcCB
     uint gSharcHistory;
     uint gSharcFrame;
     float gSharcScale;
+    float gSharcLevelBias;
     float2 gSharcPixelOffset;
     float3 gSharcCamera;
     float3 gSharcPreviousCamera;
@@ -29,8 +31,9 @@ SharcParameters sharcParameters()
     p.hashGridParameters.cameraPosition = gSharcCamera;
     p.hashGridParameters.logarithmBase = 2.f;
     p.hashGridParameters.sceneScale = gSharcScale;
-    // Match WorldCache's .025 * 2^floor(log2(distance/(.025*density))).
-    p.hashGridParameters.levelBias = 1.f - log2(.025f * gSharcScale);
+    // SDK level>=1: bias=2-log2(first), scale=first/(2*min) gives
+    // min*2^max(0,floor(log2(2*r/first))). SDK position bias stays native.
+    p.hashGridParameters.levelBias = gSharcLevelBias;
     p.hashGridData.capacity = gSharcSize;
     p.hashGridData.hashEntriesBuffer = gSharcHash;
     p.accumulationBuffer = gSharcAccum;
@@ -49,6 +52,8 @@ SharcHitData sharcHit(float3 p, float3 n, float3 diffuseAlbedo)
 }
 bool sharcLookup(SharcHitData hitData, out float3 radiance)
 {
+    uint nativeLevel = HashGridGetLevel(hitData.positionWorld + float3(1e-4f), sharcParameters().hashGridParameters);
+    commonScaleRecord(nativeLevel-1u);
     InterlockedAdd(gSharcStats[0], 1u);
     bool hit = SharcGetCachedRadiance(sharcParameters(), hitData, radiance, false);
     if (hit) InterlockedAdd(gSharcStats[1], 1u);

@@ -2,6 +2,7 @@
 // Keep official packed keys, fixed-point accumulation and in-place history update.
 #ifndef FALCOR_WORLD_CACHE
 #define FALCOR_WORLD_CACHE
+#include "CommonScaleDiagnostics.slangh"
 #ifndef WC_DEBUG_STATS
 #define WC_DEBUG_STATS 0
 #endif
@@ -56,6 +57,7 @@ uint wcKey(float3 p, float3 n)
     float3 biased = p + float3(.0001f);
     float3 relative = biased - gWCCamera;
     uint level = uint(clamp(.5f * log2(max(dot(relative, relative) * gWCDistanceScaleSq, 1e-30f)), 0.f, 23.f));
+    commonScaleRecord(level);
     uint3 finest = uint3(gWCSnappedCell) + uint3(int3(floor((biased - gWCSnappedCamera) / gWCMinCell)));
     float3 a = abs(n);
     uint axis = a.x >= a.y && a.x >= a.z ? 0u : (a.y >= a.z ? 1u : 2u);

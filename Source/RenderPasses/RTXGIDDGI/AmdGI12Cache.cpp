@@ -268,6 +268,15 @@ void RTXGIDDGI::bindAmdGI12(const ShaderVar& root)
     set("g_VelocityBuffer",a.textures.at("velocity")); set("g_PreviousDetailsBuffer",a.textures.at("details")); set("g_PrevCombinedIlluminationBuffer",a.textures.at("illumination"));
     set("g_AmdGI12NativeIrradiance",a.textures.at("nativeIrradiance"));
     set("g_NearestSampler",mpSampler); set("g_TextureSampler",mpSampler); set("g_RandomSeedBufferSize",256u);
+    bindCommonScaleDiagnostics(root);
+    auto experiment=root.findMember("AmdScaleExperimentCB");
+    if(experiment.isValid())
+    {
+        experiment["gAmdCommonScale"]=uint32_t(mOptions.commonScaleEnabled);
+        experiment["gAmdCommonMin"]=mOptions.commonMinCell;
+        experiment["gAmdCommonFirst"]=mOptions.commonFirstRadius;
+        experiment["gAmdUpdateStride"]=mOptions.amdGI12UpdateStride;
+    }
     auto camera = mpScene->getCamera(); const auto vp = camera->getViewProjMatrix();
     set("g_Eye",camera->getPosition()); set("g_PreviousEye",a.previousEye); set("g_NearFar",float2(camera->getNearPlane(),camera->getFarPlane()));
     set("g_FrameIndex",a.frame); set("g_BufferDimensions",a.dimensions); set("g_UseDirectLighting",1u); set("g_UseTemporalFeedback",0u);

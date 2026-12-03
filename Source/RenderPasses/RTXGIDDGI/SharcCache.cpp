@@ -46,10 +46,12 @@ void RTXGIDDGI::bindSharc(const ShaderVar& root)
     root["gSharcHash"] = mpSharcHash; root["gSharcAccum"] = mpSharcAccum;
     root["gSharcResolved"] = mpSharcResolved;
     root["gSharcStats"] = mpSharcStats;
+    bindCommonScaleDiagnostics(root);
     auto cb = root["SharcCB"];
     cb["gSharcSize"] = kSharcEntries;
-    cb["gSharcScale"] = mOptions.sharcSceneScale;
-    cb["gSharcDownsample"] = 5u;
+    cb["gSharcScale"] = mOptions.commonScaleEnabled ? mOptions.commonFirstRadius / (2.f*mOptions.commonMinCell) : mOptions.sharcSceneScale;
+    cb["gSharcLevelBias"] = mOptions.commonScaleEnabled ? 2.f-std::log2(mOptions.commonFirstRadius) : 1.f-std::log2(.025f*mOptions.sharcSceneScale);
+    cb["gSharcDownsample"] = mOptions.sharcUpdateDownsample;
     cb["gSharcBounces"] = 8u;
     cb["gSharcHistory"] = 20u;
     std::mt19937 rng(mWorldCacheFrames);
@@ -67,7 +69,7 @@ void RTXGIDDGI::updateSharc(RenderContext* context, const RenderData& data)
     {
         FALCOR_PROFILE(context, "CachePaths");
         bindRayProgram(mWorldCacheTrace, data);
-        uint2 dim = max(data.getDefaultTextureDims() / 5u, uint2(1u));
+        uint2 dim = max(data.getDefaultTextureDims() / mOptions.sharcUpdateDownsample, uint2(1u));
         mpScene->raytrace(context, mWorldCacheTrace.program.get(), mWorldCacheTrace.vars, uint3(dim, 1));
     }
     for (auto b : {mpSharcHash, mpSharcAccum, mpSharcResolved, mpSharcStats}) context->uavBarrier(b.get());

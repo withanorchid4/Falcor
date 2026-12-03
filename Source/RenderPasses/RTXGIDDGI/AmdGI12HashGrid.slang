@@ -24,6 +24,7 @@ THE SOFTWARE.
 #define HASH_GRID_CACHE_HLSL
 
 #include "AmdGI12Shared.slangh"
+#include "CommonScaleDiagnostics.slangh"
 
 // Native GI-1.2 cache representation; see tests/ddgi/AMD_GI12_HASH.md.
 
@@ -159,6 +160,8 @@ RWStructuredBuffer<float4> g_HashGridCache_BuffersFloat4[uint(HashGridBufferName
 // Gets the size of the hash cell for the given world-space position.
 float HashGridCache_GetCellSize(in float3 position)
 {
+    if (gAmdCommonScale != 0u)
+        return gAmdCommonMin * exp2(max(0.f,floor(log2(max(2.f*distance(g_Eye,position)/gAmdCommonFirst,1e-30f)))));
     float cell_size_step = max(distance(g_Eye, position) * g_HashGridCacheConstants.cell_size, g_HashGridCacheConstants.min_cell_size);
     uint log_step_multiplier = uint(log2(HASHGRIDCACHE_STEP_FACTOR * cell_size_step));
     float hit_cell_size = HASHGRIDCACHE_SIZE_FACTOR * exp2(log_step_multiplier);
@@ -204,6 +207,13 @@ HashGridCache_Desc HashGridCache_GetDesc(in HashGridCache_Data data)
     float cell_size_step = max(distance(eye_position, hit_position) * g_HashGridCacheConstants.cell_size, g_HashGridCacheConstants.min_cell_size);
     float log_step_multiplier = floor(log2(HASHGRIDCACHE_STEP_FACTOR * cell_size_step));
     float hit_cell_size = HASHGRIDCACHE_SIZE_FACTOR * exp2(log_step_multiplier);
+    if (gAmdCommonScale != 0u)
+    {
+        log_step_multiplier = max(0.f,floor(log2(max(2.f*distance(eye_position,hit_position)/gAmdCommonFirst,1e-30f))));
+        hit_cell_size = gAmdCommonMin * exp2(log_step_multiplier);
+    }
+    if (gAmdCommonScale != 0u) commonScaleRecord(uint(log_step_multiplier));
+    // Preserve official direction bins, near/far key and projected tile-cell offsets.
     float hit_tile_size = hit_cell_size * float(g_HashGridCacheConstants.tile_cell_ratio);
 
     float3 signed_c = floor(hit_position / hit_tile_size);

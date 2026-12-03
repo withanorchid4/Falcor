@@ -1,0 +1,10 @@
+{
+ "output":"C:/workspace/1116GitFalcor/Falcor/build/three-cache-main-20261203/nsight",
+ "methods":["worldcache","sharc","kajiya"],
+ "workload_script":"three_cache_nsight.py",
+ "warmup_presents":8192,
+ "scenes":[
+  {"id":"sponza","path":"C:/workspace/1116GitFalcor/Falcor/scripts/scenes/SponzaLambert.pyscene","sun":"Atrium Sun"},
+  {"id":"emerald","path":"C:/workspace/1116GitFalcor/Falcor/scripts/scenes/EmeraldSquareLambert.pyscene","sun":"Day"}
+ ]
+}

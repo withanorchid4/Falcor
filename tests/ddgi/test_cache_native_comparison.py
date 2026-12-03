@@ -77,8 +77,9 @@ class CacheNativeComparisonContract(unittest.TestCase):
         expected = {
             'LumenWorldCacheTrace.slang': '99d876302a898fb8e4f22eb4d6d113b3942137bfdaa8f444e64fcb040c543f2a',
             'LumenWorldCache.cs.slang': '2e2b0ce00e40872ffd83cc2f00b589b5b6b781d0933195b96c52dc9e3a73feb0',
-            'SharcCache.cpp': '60b121d06d887baaaba4c7be3548b5f4f68293cde623c7279925fbaf514dbe82',
-            'SharcCache.slang': '0927a4d2b4242631292d73c2f5c8b7fcc1060189fc1214eb4f2ad6b34115b667',
+            # Host scale/budget bindings and parameter construction now have explicit
+            # opt-in experiment controls, covered by test_common_cache_scale.py.
+            # Keep native resolve and update transport byte-frozen below (not SDK edits).
             'SharcCache.cs.slang': '08617e0190a5a8f35dce3f4c76a6f1b2ab4f7579a486d9d5b6e1a7a41bdeeb84',
         }
         for name, digest in expected.items():

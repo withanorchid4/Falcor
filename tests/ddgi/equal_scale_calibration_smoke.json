@@ -1,0 +1,7 @@
+{
+ "methods":["worldcache","sharc","kajiya","amdgi12"],
+ "warmup":16,
+ "settle":16,
+ "response_frames":16,
+ "diagnostics":true
+}

@@ -1,0 +1,9 @@
+{
+ "output":"C:/workspace/1116GitFalcor/Falcor/build/equal-scale-gi-20261202/calibration2",
+ "methods":["kajiya","amdgi12"],
+ "budgets":{"sponza":{"kajiya":8,"amdgi12":2},"emerald":{"kajiya":8,"amdgi12":2}},
+ "scenes":[
+  {"id":"sponza","path":"C:/workspace/1116GitFalcor/Falcor/scripts/scenes/SponzaLambert.pyscene","sun":"Atrium Sun"},
+  {"id":"emerald","path":"C:/workspace/1116GitFalcor/Falcor/scripts/scenes/EmeraldSquareLambert.pyscene","sun":"Day"}
+ ]
+}

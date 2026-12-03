@@ -44,6 +44,18 @@ void registerBindings(pybind11::module& module)
 {
     pybind11::class_<RTXGIDDGI, RenderPass, ref<RTXGIDDGI>> pass(module, "RTXGIDDGI");
     pass.def("reset", &RTXGIDDGI::reset);
+    pass.def("evaluateWorldCache", &RTXGIDDGI::evaluateWorldCache, pybind11::arg("samples") = 64u, pybind11::arg("width") = 320u,
+        pybind11::arg("height") = 180u, pybind11::arg("sequence") = 0u, pybind11::arg("outputPath") = "");
+    pass.def("evaluateCache", &RTXGIDDGI::evaluateCache, pybind11::arg("samples") = 64u, pybind11::arg("width") = 320u,
+        pybind11::arg("height") = 180u, pybind11::arg("sequence") = 0u, pybind11::arg("outputPath") = "");
+    pass.def("benchmarkCacheQueries", [](RTXGIDDGI& self, uint32_t width, uint32_t height, uint32_t samples, uint32_t sequence,
+        uint32_t warmups, uint32_t repetitions, uint32_t batch) {
+        return self.benchmarkCacheQueries(width, height, samples, sequence, warmups, repetitions, batch).toPython();
+    }, pybind11::arg("width") = 320u, pybind11::arg("height") = 180u, pybind11::arg("samples") = 64u,
+        pybind11::arg("sequence") = 0u, pybind11::arg("warmups") = 8u, pybind11::arg("repetitions") = 21u, pybind11::arg("batch") = 8u);
+    pass.def_property_readonly("cacheResourceStats", [](const RTXGIDDGI& self) { return self.getCacheResourceStats().toPython(); });
+    pass.def_property_readonly("cacheFingerprint", [](const RTXGIDDGI& self) { return self.getWorldCacheFingerprint().toPython(); });
+    pass.def_property_readonly("worldCacheFingerprint", [](const RTXGIDDGI& self) { return self.getWorldCacheFingerprint().toPython(); });
     pass.def_property_readonly("updatedFrames", &RTXGIDDGI::getUpdatedFrames);
     pass.def_property_readonly("status", &RTXGIDDGI::getStatus);
     pass.def_property_readonly("capture_pipeline_stats", [](const RTXGIDDGI& self) { return self.getProbePipelineStats().toPython(); });
@@ -86,6 +98,14 @@ Properties RTXGIDDGI::getProperties() const
     p["sharcCompact"] = mOptions.sharcCompact;
     p["sharcLocalOnlyGather"] = mOptions.sharcLocalOnlyGather;
     p["commonCacheGather"] = mOptions.commonCacheGather;
+    p["commonScaleDiagnostics"] = mOptions.commonScaleDiagnostics;
+    p["commonScaleEnabled"] = mOptions.commonScaleEnabled;
+    p["preserveLightHistory"] = mOptions.preserveLightHistory;
+    p["commonMinCell"] = mOptions.commonMinCell;
+    p["commonFirstRadius"] = mOptions.commonFirstRadius;
+    p["sharcUpdateDownsample"] = mOptions.sharcUpdateDownsample;
+    p["kajiyaUpdateStride"] = mOptions.kajiyaUpdateStride;
+    p["amdGI12UpdateStride"] = mOptions.amdGI12UpdateStride;
     p["sharcSceneScale"] = mOptions.sharcSceneScale;
     p["hoistNormalOct"] = mOptions.hoistNormalOct;
     p["skipDirectionNormalize"] = mOptions.skipDirectionNormalize;
@@ -194,6 +214,14 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         else if (name == "sharcCompact") next.sharcCompact = value;
         else if (name == "sharcLocalOnlyGather") next.sharcLocalOnlyGather = value;
         else if (name == "commonCacheGather") next.commonCacheGather = value;
+        else if (name == "commonScaleDiagnostics") next.commonScaleDiagnostics = value;
+        else if (name == "commonScaleEnabled") next.commonScaleEnabled = value;
+        else if (name == "preserveLightHistory") next.preserveLightHistory = value;
+        else if (name == "commonMinCell") next.commonMinCell = value;
+        else if (name == "commonFirstRadius") next.commonFirstRadius = value;
+        else if (name == "sharcUpdateDownsample") next.sharcUpdateDownsample = value;
+        else if (name == "kajiyaUpdateStride") next.kajiyaUpdateStride = value;
+        else if (name == "amdGI12UpdateStride") next.amdGI12UpdateStride = value;
         else if (name == "sharcSceneScale") next.sharcSceneScale = value;
         else if (name == "hoistNormalOct") next.hoistNormalOct = value;
         else if (name == "skipDirectionNormalize") next.skipDirectionNormalize = value;
@@ -375,6 +403,19 @@ void RTXGIDDGI::setProperties(const Properties& properties)
             "Kajiya requires commonCacheGather and diffuse-only final gather.");
         next.worldCache = true;
     }
+    FALCOR_CHECK(std::isfinite(next.commonMinCell) && next.commonMinCell >= .001f && next.commonMinCell <= 10.f &&
+        std::isfinite(next.commonFirstRadius) && next.commonFirstRadius >= next.commonMinCell &&
+        next.commonFirstRadius <= 14.f * next.commonMinCell,
+        "Common scale requires min in [.001,10] and first/min in [1,14] for safe 32^3 Kajiya coverage.");
+    FALCOR_CHECK(next.sharcUpdateDownsample >= 1u && next.sharcUpdateDownsample <= 32u &&
+        next.kajiyaUpdateStride >= 1u && next.kajiyaUpdateStride <= 64u &&
+        next.amdGI12UpdateStride >= 1u && next.amdGI12UpdateStride <= 64u, "Invalid cache update budget.");
+    if (next.commonScaleEnabled != mOptions.commonScaleEnabled || next.commonMinCell != mOptions.commonMinCell ||
+        next.commonFirstRadius != mOptions.commonFirstRadius)
+    {
+        mWorldCacheReset = mKjReset = mResetPending = true;
+        mAmdGI12.reset = true;
+    }
     if (next.sharc) next.worldCache = true;
     if (next.sharc && next.sharcSceneScale != mOptions.sharcSceneScale) mWorldCacheReset = true;
     if (next.worldCache) { next.finalGather = !(next.amdGI12 && next.amdGI12NativeGather); next.restirGather = false; next.showProbes = false; next.useWRC = false; next.showWrcCells = false; }
@@ -473,7 +514,10 @@ void RTXGIDDGI::onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags
     if (is_set(flags, cacheChanges))
     {
         mWrcResetPending = true;
-        if (mOptions.sharc) mWorldCacheReset = true;
+        const auto hardChanges = U::GeometryMoved | U::MeshesChanged | U::SceneGraphChanged | U::GeometryChanged |
+            U::LightCountChanged | U::LightCollectionChanged | U::MaterialsChanged | U::EmissiveMaterialsChanged |
+            U::EnvMapChanged | U::RenderSettingsChanged | U::RecompileNeeded;
+        if (mOptions.sharc && (!mOptions.preserveLightHistory || is_set(flags, hardChanges))) mWorldCacheReset = true;
     }
     // UE World Cache adapts continuous lighting/material/geometry changes through
     // its persistent history. Keep hard invalidation for camera cuts/scene replacement.
@@ -1134,8 +1178,17 @@ void RTXGIDDGI::updateProbes(RenderContext* context)
     ++mUpdatedFrames;
 }
 
+void RTXGIDDGI::bindCommonScaleDiagnostics(const ShaderVar& root)
+{
+    auto cb=root.findMember("CommonScaleDiagnosticsCB");
+    if(cb.isValid()) cb["gCommonScaleDiagnostics"]=uint32_t(mOptions.commonScaleDiagnostics);
+    auto stats=root.findMember("gCommonScaleStats");
+    if(stats.isValid()) stats=mpCommonScaleStats;
+}
 void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
 {
+    if (!mpCommonScaleStats) mpCommonScaleStats=mpDevice->createStructuredBuffer(4,33,kTextureFlags);
+    if (mOptions.commonScaleDiagnostics) context->clearUAV(mpCommonScaleStats->getUAV().get(),uint4(0));
     // Quantized Hammersley(i, 8) in a 2x2 block: all four phases occur twice.
     const uint2 dim = data.getDefaultTextureDims();
     mGatherOffset = mOptions.finalGather && mOptions.halfResolutionGather && mOptions.jitterHalfGather
@@ -1340,6 +1393,19 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
 Properties RTXGIDDGI::getStats() const
 {
     Properties stats = getProbeCaptureStats();
+    stats["cacheResourceStats"] = getCacheResourceStats();
+    stats["commonScaleDiagnostics"] = mOptions.commonScaleDiagnostics;
+    if (mOptions.commonScaleDiagnostics && mpCommonScaleStats)
+    {
+        uint32_t histogram[33]={}; mpCommonScaleStats->getBlob(histogram,0,sizeof(histogram));
+        for(uint32_t l=0;l<33;++l) stats["commonRequestedLevel"+std::to_string(l)]=histogram[l];
+    }
+    stats["commonScaleEnabled"] = mOptions.commonScaleEnabled;
+    stats["commonMinCell"] = mOptions.commonMinCell;
+    stats["commonFirstRadius"] = mOptions.commonFirstRadius;
+    stats["sharcUpdateDownsample"] = mOptions.sharcUpdateDownsample;
+    stats["kajiyaUpdateStride"] = mOptions.kajiyaUpdateStride;
+    stats["amdGI12UpdateStride"] = mOptions.amdGI12UpdateStride;
     stats["worldCache"] = mOptions.worldCache;
     stats["sharc"] = mOptions.sharc;
     stats["sharcCompact"] = mOptions.sharcCompact;
@@ -1351,7 +1417,7 @@ Properties RTXGIDDGI::getStats() const
         stats["sharcQueries"] = c[0]; stats["sharcHits"] = c[1];
         stats["sharcOccupied"] = c[2]; stats["sharcNonFinite"] = c[3];
         stats["sharcEntries"] = 1u << 22;
-        stats["sharcDownsample"] = 5u;
+        stats["sharcDownsample"] = mOptions.sharcUpdateDownsample;
         stats["sharcMaxVertices"] = 8u;
         stats["sharcHistory"] = 20u;
         stats["sharcStaleAge"] = 60u;
@@ -1403,13 +1469,14 @@ Properties RTXGIDDGI::getStats() const
     stats["kajiyaDiagnosticsEnabled"] = mOptions.kajiya && mOptions.kajiyaDiagnostics;
     if (mOptions.kajiya && mpKjMeta)
     {
-        uint32_t c[8] = {}, meta[8] = {};
+        uint32_t c[9] = {}, meta[8] = {};
         if (mOptions.kajiyaDiagnostics && mpKjStats && mKjDiagnosticsEnabled) mpKjStats->getBlob(c,0,sizeof(c));
         mpKjMeta->getBlob(meta,0,sizeof(meta));
         stats["kajiyaUpdates"] = mKjFrames; stats["kajiyaAllocated"] = meta[3]; stats["kajiyaTracingActive"] = meta[0];
         stats["kajiyaQueries"] = c[0]; stats["kajiyaHits"] = c[1]; stats["kajiyaAllocationFailures"] = c[2];
         stats["kajiyaNonFinite"] = c[3]; stats["kajiyaReadySummed"] = c[4]; stats["kajiyaAccessibilityRays"] = c[5];
         stats["kajiyaValidationRays"] = c[6]; stats["kajiyaFreshRays"] = c[7];
+        stats["kajiyaBoundedMisses"] = c[8];
         stats["kajiyaCapacity"] = 65536u; stats["kajiyaCascades"] = 12u;
     }
     stats["worldCacheUpdates"] = mWorldCacheFrames;

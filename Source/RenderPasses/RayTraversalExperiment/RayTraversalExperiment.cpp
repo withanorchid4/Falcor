@@ -1,5 +1,6 @@
 #include "RayTraversalExperiment.h"
 #include "RomaDirections.h"
+#include "GlobalBDF.h"
 #include <algorithm>
 #include <cmath>
 #include <chrono>
@@ -32,6 +33,8 @@ const Algorithm kAlgorithms[] = {
     {17, "fast-hdda-vvgi"},
     {18, "hdda-packed-legacy"},
     {19, "gvdb-source"},
+    {20, "bdf-global"},
+    {21, "sdf-global-reference"},
 
 };
 uint64_t volume(uint3 d)
@@ -79,6 +82,8 @@ extern "C" FALCOR_API_EXPORT void registerPlugin(PluginRegistry& registry)
             p.def("runGVDBQA", &RayTraversalExperiment::runGVDBQA);
             p.def("runGVDBSourceQA", &RayTraversalExperiment::runGVDBSourceQA);
             p.def("runGodotQA", &RayTraversalExperiment::runGodotQA);
+            p.def("captureBunnyDiagnostic", &RayTraversalExperiment::captureBunnyDiagnostic);
+            p.def_readwrite("bunnyDiagnosticDirectory", &RayTraversalExperiment::mBunnyDiagnosticDirectory);
         }
     );
 }
@@ -93,6 +98,10 @@ RayTraversalExperiment::RayTraversalExperiment(ref<Device> d, const Properties& 
             setAlgorithm(value);
         else if (key == "cellSize")
             setCellSize(value);
+        else if (key == "globalResolution") mGlobalResolution = value;
+        else if (key == "globalStrict") mGlobalStrict = value;
+        else if (key == "globalIntervalFix") mGlobalIntervalFix = value;
+        else if (key == "globalManualInterpolation") mGlobalManualInterpolation = value;
         else if (key == "omega")
             setOmega(value);
         else if (key == "paddingCells")
@@ -135,6 +144,10 @@ Properties RayTraversalExperiment::getProperties() const
     p["algorithm"] = getAlgorithm();
     p["cellSize"] = mCellSize;
     p["omega"] = mOmega;
+    p["globalResolution"] = mGlobalResolution;
+    p["globalStrict"] = mGlobalStrict;
+    p["globalIntervalFix"] = mGlobalIntervalFix;
+    p["globalManualInterpolation"] = mGlobalManualInterpolation;
     p["paddingCells"] = mPadding;
     p["romaAngular"] = mRomaAngular;
     p["romaResolution"] = mRomaResolution;
@@ -196,7 +209,7 @@ void RayTraversalExperiment::setAlgorithm(const std::string& s)
             const uint32_t i = algorithm.id;
             if (mAlgorithm != i)
             {
-                if (mAlgorithm == 15 || mAlgorithm == 16 || i == 15 || i == 16) releaseData();
+                if (mAlgorithm == 15 || mAlgorithm == 16 || i == 15 || i == 16 || ((mAlgorithm >= 20) != (i >= 20))) releaseData();
                 mAlgorithm = i;
                 mpTrace = nullptr;
             }
@@ -280,6 +293,8 @@ void RayTraversalExperiment::releaseData()
     mBrixActive = 0;
     mBrixMs = 0;
     mpField = nullptr;
+    mpGlobalSDF = nullptr; mpGlobalBDF = nullptr;
+    mGlobalCorrected = mGlobalMissing = 0; mGlobalHalfError = mGlobalBuildMs = 0;
     mpSampler = nullptr;
     for (auto& b : mpRoma)
         b = nullptr;
@@ -360,7 +375,7 @@ void RayTraversalExperiment::bindGrid(const ShaderVar& v, uint2 dim)
 {
     auto cb = v["GridCB"];
     cb["gDims"] = mDims;
-    cb["gCell"] = mCellSize;
+    cb["gCell"] = mAlgorithm>=20 ? mGlobalCell : mCellSize;
     cb["gLo"] = mLo;
     cb["gFrameDim"] = dim;
     cb["gLevelCount"] = mLevelCount;
@@ -411,6 +426,64 @@ double RayTraversalExperiment::measure(RenderContext* c, const std::function<voi
     t->resolve();
     c->submit(true);
     return t->getElapsedTime();
+}
+void RayTraversalExperiment::buildGlobalField(RenderContext* c)
+{
+    releaseData();
+    FALCOR_CHECK(mGlobalResolution >= 16 && mGlobalResolution <= 256, "globalResolution must be 16..256");
+    const uint64_t count = uint64_t(mGlobalResolution)*mGlobalResolution*mGlobalResolution;
+    checkAllocation(count*16, "Global fields and CPU construction scratch");
+    std::vector<uint4> instances; uint64_t nt=0;
+    for(uint32_t i=0;i<mpScene->getGeometryInstanceCount();i++) {
+        auto inst=mpScene->getGeometryInstance(i);
+        FALCOR_CHECK(inst.getType()==Scene::GeometryType::TriangleMesh, "Global fields only support triangle meshes");
+        uint32_t n=mpScene->getMesh(MeshID(inst.geometryID)).getTriangleCount();
+        if(n){instances.push_back(uint4(i,uint32_t(nt),n,0));nt+=n;}
+    }
+    FALCOR_CHECK(nt>0 && nt<=20000, "Global field first implementation supports 1..20000 triangles");
+    // Bounded n<=256, nt<=20000 and instance count<=nt make all products checked in uint64.
+    const uint64_t gpuPeak=count*4+nt*48+uint64_t(instances.size())*16;
+    // Deliberate upper planning estimate, not an exact allocator/heap measurement:
+    // dual fields + float/sign scratch, readback/export, triangles, BVH and std::map topology overhead.
+    const uint64_t cpuEstimate=count*10+nt*4096+uint64_t(instances.size())*64;
+    FALCOR_CHECK(mMemoryLimitMiB<=std::numeric_limits<uint64_t>::max()/(1024ull*1024), "memoryLimitMiB overflow");
+    FALCOR_CHECK(cpuEstimate<=mMemoryLimitMiB*1024ull*1024, "Estimated CPU global construction scratch exceeds memoryLimitMiB");
+    checkAllocation(gpuPeak,"Global fields plus geometry export GPU peak");
+    mTriangleCount=uint32_t(nt);mInstanceCount=uint32_t(instances.size());
+    mpInstances=mpDevice->createStructuredBuffer(16,mInstanceCount,ResourceBindFlags::ShaderResource,MemoryType::DeviceLocal,instances.data());
+    auto geometry=mpDevice->createStructuredBuffer(48,mTriangleCount);
+    auto pass=program("ExportGlobalGeometry.cs.slang","main",true);auto v=pass->getRootVar();
+    v["ExportCB"]["triangleCount"]=mTriangleCount;v["ExportCB"]["instanceCount"]=mInstanceCount;
+    v["instanceList"]=mpInstances;v["geometry"]=geometry;mpScene->bindShaderDataForRaytracing(c,v["gScene"]);
+    uint32_t groups=(mTriangleCount+63)/64;pass->execute(c,uint3(std::min(groups,65535u)*64,(groups+65534)/65535,1));c->uavBarrier(geometry.get());
+    struct Exported {float4 a,b,c;};auto raw=geometry->getElements<Exported>();
+    std::vector<GlobalBDF::Triangle> tris;tris.reserve(raw.size());
+    auto cv=[](float4 p){return GlobalBDF::V{p.x,p.y,p.z};};
+    for(auto&t:raw)tris.push_back({cv(t.a),cv(t.b),cv(t.c),{}});
+    auto begin=std::chrono::steady_clock::now();GlobalBDF::Mesh mesh(std::move(tris));GlobalBDF::Field field(mesh,mGlobalResolution);
+    mGlobalBuildMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
+    mDims=uint3(field.n);mGlobalCell=float(field.h);mLo=float3(float(field.lo.x),float(field.lo.y),float(field.lo.z));mVoxelCount=count;
+    if (!mBunnyDiagnosticDirectory.empty())
+    {
+        const std::filesystem::path dir(mBunnyDiagnosticDirectory);
+        FALCOR_CHECK(!std::filesystem::exists(dir), "Bunny diagnostic directory must be new");
+        std::filesystem::create_directories(dir);
+        auto write = [&](const char* name, const void* data, size_t bytes) {
+            std::ofstream f(dir/name, std::ios::binary); f.write(static_cast<const char*>(data), std::streamsize(bytes));
+            FALCOR_CHECK(f.good(), "Bunny diagnostic write failed");
+        };
+        write("world-triangles-float4x3.bin", raw.data(), raw.size()*sizeof(Exported));
+        write("cpu-upload-sdf-half.bin", field.sdf.data(), field.sdf.size()*2);
+        write("cpu-upload-bdf-half.bin", field.bdf.data(), field.bdf.size()*2);
+        const double grid[] = {field.lo.x,field.lo.y,field.lo.z,field.h,double(field.n)};
+        write("cpu-upload-grid-f64.bin", grid, sizeof(grid));
+    }
+    mGlobalCorrected=field.corrected;mGlobalMissing=field.missing;mGlobalHalfError=field.maxHalfError;
+    mpGlobalSDF=mpDevice->createTexture3D(field.n,field.n,field.n,ResourceFormat::R16Float,1,field.sdf.data(),ResourceBindFlags::ShaderResource);
+    mpGlobalBDF=mpDevice->createTexture3D(field.n,field.n,field.n,ResourceFormat::R16Float,1,field.bdf.data(),ResourceBindFlags::ShaderResource);
+    Sampler::Desc sd;sd.setFilterMode(TextureFilteringMode::Linear,TextureFilteringMode::Linear,TextureFilteringMode::Point);
+    sd.setAddressingMode(TextureAddressingMode::Clamp,TextureAddressingMode::Clamp,TextureAddressingMode::Clamp);mpSampler=mpDevice->createSampler(sd);
+    mDirty=false;mBuildCount++;
 }
 void RayTraversalExperiment::buildBase(RenderContext* c)
 {
@@ -871,7 +944,7 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
         releaseData();
         mDirty = true;
     }
-    if (mAlgorithm != 15 && mDirty && (mpOccupancy || mpSnapMasks))
+    if (mAlgorithm != 15 && mDirty && (mpOccupancy || mpSnapMasks || mpGlobalBDF))
     {
         releaseData();
         mStatus = "Retiring outdated scene grid";
@@ -888,6 +961,7 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
         if(mAlgorithm==15 && !mpNative) { releaseData();mNativeConfig.brickSize=mCellSize*7.f;mpNative=std::make_shared<NativeBrixelizer>(mpDevice,mNativeConfig); }
 #endif
         if(mAlgorithm==16 && mDirty) buildBrickRoma(c);
+        if(mAlgorithm>=20 && mDirty) buildGlobalField(c);
         mWorkloadCaptureValid=false;
         const uint64_t pixels=uint64_t(dim.x)*dim.y;
         if(mExternalSecondary) {
@@ -959,7 +1033,8 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
         if (!mpTrace)
         {
             const std::string key = std::to_string(mAlgorithm) + ":" + std::to_string(mOmega) + ":" + std::to_string(mPackedFull) + ":" +
-                                    std::to_string(mAnyHit) + ":snap=" + std::to_string(mSnapOptimization);
+                                    std::to_string(mAnyHit) + ":snap=" + std::to_string(mSnapOptimization) +
+                                    (mAlgorithm>=20 ? ":globalInterval="+std::to_string(mGlobalIntervalFix)+":globalManual="+std::to_string(mGlobalManualInterpolation) : "");
             if (mTracePrograms.count(key))
                 mpTrace = mTracePrograms[key];
             else
@@ -982,12 +1057,18 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
                 defs.add("SDF_OMEGA", std::to_string(mOmega));
                 defs.add("PACKED_FULL_LEVELS", mPackedFull ? "true" : "false");
                 defs.add("ROMA_ANY_HIT", mAnyHit ? "true" : "false");
+                if(mAlgorithm>=20){
+                    defs.add("GLOBAL_INTERVAL_FIX",mGlobalIntervalFix?"1":"0");
+                    defs.add("GLOBAL_MANUAL_INTERPOLATION",mGlobalManualInterpolation?"1":"0");
+                }
                 mpTrace = ComputePass::create(mpDevice, desc, defs, true);
                 mTracePrograms[key] = mpTrace;
             }
         }
         auto v = mpTrace->getRootVar();
+        if(mAlgorithm>=20) mpField=mAlgorithm==20?mpGlobalBDF:mpGlobalSDF;
         bindGrid(v, dim);
+        if(mAlgorithm>=20) v["GlobalFieldCB"]["globalStrict"]=mGlobalStrict?1u:0u;
         if (mAlgorithm == 19) bindGVDBSource(v);
         v["CameraCB"]["gCameraData"].setBlob(mpScene->getCamera()->getData());
         v["gResult"] = result;
@@ -1041,6 +1122,12 @@ Properties RayTraversalExperiment::getStatistics() const
     p["workloadRayGeneratorCached"]=mPrograms.count("workload-rays")!=0;
     p["dimensions"] = mDims;
     p["fieldLo"] = mLo;
+    p["globalActualCell"] = mGlobalCell;
+    p["globalCorrectedNodes"] = mGlobalCorrected;
+    p["globalMissingBackfaces"] = mGlobalMissing;
+    p["globalMaxHalfError"] = mGlobalHalfError;
+    p["globalCpuBuildMs"] = mGlobalBuildMs;
+    p["globalFieldBytes"] = mpGlobalBDF ? mVoxelCount*4 : 0ull;
     p["triangles"] = mTriangleCount;
     double structure = mAlgorithm == 3
                            ? mBinaryMs
@@ -1124,6 +1211,44 @@ void RayTraversalExperiment::saveResults(const std::string& filename)
     FALCOR_CHECK(f.good(), "Can't write '{}'", filename);
     f.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
     FALCOR_CHECK(f.good(), "Failed writing '{}'", filename);
+}
+void RayTraversalExperiment::captureBunnyDiagnostic(const std::string& directory)
+{
+    FALCOR_CHECK(mEnabled && mpScene && mpLastResult && mpGlobalSDF && mpGlobalBDF && mAlgorithm>=20, "Bunny capture requires an active global result");
+    FALCOR_CHECK(mpLastResult->getWidth()==1920 && mpLastResult->getHeight()==1080, "Bunny capture requires 1080p");
+    const std::filesystem::path dir(directory);
+    FALCOR_CHECK(std::filesystem::is_directory(dir), "Bunny capture directory must contain build upload evidence");
+    const std::string prefix=mAlgorithm==20?"bdf":"sdf";
+    FALCOR_CHECK(!std::filesystem::exists(dir/(prefix+"-original-result.bin")) && !std::filesystem::exists(dir/(prefix+"-capture.bin")), "Bunny capture refuses to overwrite");
+    auto c=mpDevice->getRenderContext();
+    auto write=[&](const std::string& name,const void* data,size_t bytes) { std::ofstream f(dir/name,std::ios::binary);f.write(static_cast<const char*>(data),std::streamsize(bytes));FALCOR_CHECK(f.good(),"Bunny capture write failed"); };
+    auto original=c->readTextureSubresource(mpLastResult.get(),0);
+    write(prefix+"-original-result.bin",original.data(),original.size());
+    const uint2 pixels[]={uint2(748,333),uint2(988,465),uint2(898,834),uint2(1009,381)};
+    const float4 expectedB[]={float4(8.579436302185059f,70,1,0),float4(7.805471897125244f,126,1,0),float4(0,144,0,0),float4(0,6,0,16)};
+    const float4 expectedS[]={float4(0,96,0,0),float4(0,229,0,0),float4(7.446590900421143f,71,1,0),float4(0,7,0,0)};
+    FALCOR_CHECK(original.size()==size_t(1920)*1080*16,"Unexpected original result packing");
+    for(uint32_t i=0;i<4;i++) {
+        const size_t offset=(size_t(pixels[i].y)*1920+pixels[i].x)*16;
+        const float4& expected=mAlgorithm==20?expectedB[i]:expectedS[i];
+        FALCOR_CHECK(std::memcmp(original.data()+offset,&expected,16)==0,"Bunny original result differs from frozen r1 at pixel {} {} (saved; capture stopped)",pixels[i].x,pixels[i].y);
+    }
+    // Read actual native R16Float textures, not a re-encoded float32 export.
+    for(auto pair:{std::make_pair("sdf",mpGlobalSDF),std::make_pair("bdf",mpGlobalBDF)}) {
+        auto bytes=c->readTextureSubresource(pair.second.get(),0);
+        FALCOR_CHECK(bytes.size()==volume(mDims)*2, "Unexpected packed R16Float readback size");
+        write(prefix+"-gpu-readback-"+pair.first+"-half.bin",bytes.data(),bytes.size());
+    }
+    checkAllocation(4ull*128*16,"Bunny four-ray diagnostic");
+    auto output=mpDevice->createStructuredBuffer(16,4*128);
+    auto pass=program("BunnyDiagnostic.cs.slang","main");auto v=pass->getRootVar();
+    v["CameraCB"]["gCameraData"].setBlob(mpScene->getCamera()->getData());
+    v["DiagnosticCB"]["gLo"]=mLo;v["DiagnosticCB"]["gCell"]=mGlobalCell;
+    v["DiagnosticCB"]["gFrameDim"]=uint2(1920,1080);v["DiagnosticCB"]["gDims"]=mDims;
+    v["sdfField"]=mpGlobalSDF;v["bdfField"]=mpGlobalBDF;v["diagnosticSampler"]=mpSampler;
+    v["originalResult"]=mpLastResult;v["capture"]=output;
+    pass->execute(c,uint3(4,1,1));c->uavBarrier(output.get());
+    auto data=output->getElements<float4>();write(prefix+"-capture.bin",data.data(),data.size()*sizeof(float4));
 }
 void RayTraversalExperiment::runGVDBQA(const std::string& directory)
 {

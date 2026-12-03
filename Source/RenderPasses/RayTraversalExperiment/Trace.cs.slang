@@ -30,6 +30,8 @@ StructuredBuffer<float4> gWorkloadRays;
 #include "BrickRoma.slang"
 #elif ALGORITHM == 19
 #include "GVDBSource.slang"
+#elif ALGORITHM == 20 || ALGORITHM == 21
+#include "GlobalBDF.slang"
 #elif ALGORITHM != 8
 #error Unsupported or retired traversal algorithm ID
 #endif

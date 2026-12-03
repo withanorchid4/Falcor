@@ -1,0 +1,83 @@
+{
+  "schema": "simple-density-ray2075-freeze-v1",
+  "frozen_utc": "2026-12-03T12:48:39.979060+00:00",
+  "purpose": "Freeze existing actual geometry/rays and prior fixed ray2075 step21 diagnosis; no rendering or new experiment",
+  "config": {
+    "scale": "sponza",
+    "count": 256,
+    "motion": false
+  },
+  "triangle_count": 3072,
+  "ray_count": 4096,
+  "seed": 12032026,
+  "seed_source": "scripts/scenes/simple_density_scene.py SEED; rays are deterministic initial-camera grid, not random samples",
+  "formats": {
+    "world-triangles-f32x4.bin": "little-endian float32: 3072 triangles; three float4 vertices per triangle, 48 bytes/triangle; retain w unchanged",
+    "rays-f32.bin": "little-endian float32: 4096 rays; float4(origin.xyz,tmin), float4(direction.xyz,tmax), 32 bytes/ray; original direction bytes retained"
+  },
+  "initial_camera": {
+    "source": "audit.json (initial capture, not current live camera)",
+    "eye": [
+      20.947969436645508,
+      18.281320571899414,
+      22.57280731201172
+    ],
+    "target": [
+      -0.48415136337280273,
+      5.211963176727295,
+      -0.3095245361328125
+    ]
+  },
+  "selected_fixed_state": {
+    "ray_id_zero_based": 2075,
+    "step_index_zero_based": 21,
+    "source": "result-annotated.json; both full trajectories and SDF/BDF nearest contacts included"
+  },
+  "current_live_ui_saved": false,
+  "current_live_ui_note": "Current real-time camera position and checkbox state were not read or saved; do not infer from initial camera or diagnostic snapshots.",
+  "source_files_current_sha256": {
+    "C:\\workspace\\1124RayTracing\\scripts\\scenes\\simple_density_scene.py": "aa9acb94181b18ab189d9b713c2117cb9f2309a954a3b15c82b90cdeb915843f",
+    "C:\\workspace\\1124RayTracing\\scripts\\scenes\\SimpleDensitySponzaScale.pyscene": "614da2fe059bebed0f41b31dfa91d114698840d71d543ec1e13cc222ca2e7de2",
+    "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\SimpleDensityStepViewer.cpp": "ab825b87db2c588dbfafbad7084398887a0f0524625d80b9745c3c7bb47ec1a8",
+    "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\viewer.py": "2def41dee30a766c7ebb9f99a90bec8ddb09e601b5131bb0a5c5d9280aabb3d9"
+  },
+  "capture_time_source_hashes_reference": "audit.json hashes/manifestHashMatches retain prior audit-time source/runtime fingerprints, distinct from current hashes",
+  "files": {
+    "world-triangles-f32x4.bin": {
+      "source": "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\runs\\interactive-8i1gsfsx\\captures\\world-triangles-f32x4.bin",
+      "bytes": 147456,
+      "sha256": "b4fdaa6daa56a6081b70199580d9d19d693ff4f4e541019bdb7cf0e179f372d0",
+      "byte_identical": true
+    },
+    "rays-f32.bin": {
+      "source": "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\runs\\interactive-8i1gsfsx\\captures\\rays-f32.bin",
+      "bytes": 131072,
+      "sha256": "f375725978562706ed13c7dd8ba8cb0905a43781aba59cddef95ca99deb565ea",
+      "byte_identical": true
+    },
+    "config.json": {
+      "source": "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\runs\\interactive-8i1gsfsx\\config.json",
+      "bytes": 50,
+      "sha256": "622fd9902740c75eafc96ebb10ec1b69be554d34594531aec139e00707fc63ec",
+      "byte_identical": true
+    },
+    "audit.json": {
+      "source": "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\diagnosis-ray2075-step21\\audit.json",
+      "bytes": 2740,
+      "sha256": "38024805deea65bbab99241c72c2711cc3673e48f19a35be6419d2ab69d2ac0c",
+      "byte_identical": true
+    },
+    "result-annotated.json": {
+      "source": "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\diagnosis-ray2075-step21\\result-annotated.json",
+      "bytes": 31846,
+      "sha256": "98d2086cd88a082920d608b482e35332efa09e0393388570dcf667f40a501d6e",
+      "byte_identical": true
+    },
+    "capture-replay-validation.json": {
+      "source": "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\diagnosis-ray2075-step21\\capture-replay-validation.json",
+      "bytes": 64,
+      "sha256": "3a5bac1b424e54a7f4581ff3d99b94942aee059955075e9e6c164a32c2397700",
+      "byte_identical": true
+    }
+  }
+}

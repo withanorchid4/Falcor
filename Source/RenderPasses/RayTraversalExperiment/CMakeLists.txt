@@ -1,6 +1,7 @@
 add_plugin(RayTraversalExperiment)
 target_sources(RayTraversalExperiment PRIVATE
     RayTraversalExperiment.cpp RayTraversalExperiment.h RomaDirections.h
+    GlobalBDF.h GlobalBDF.slang ExportGlobalGeometry.cs.slang BunnyDiagnostic.cs.slang
     Common.slang Build.cs.slang BuildROMA.cs.slang Trace.cs.slang Visualize.cs.slang
     BuildBrickRomaHierarchy.cs.slang LICENSE-AMD.txt
     BrickRoma.slang BuildBrickRoma.cs.slang Workload.slang WorkloadRays.cs.slang SecondaryFixture.cs.slang

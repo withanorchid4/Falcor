@@ -2,6 +2,30 @@
 
 `RayTraversalExperiment`是独立、默认关闭的RenderPass。没有修改任何原有渲染图；加载插件不会自动创建或启用实验。Pass只读取场景和相机，不设置相机抖动、景深、位置、镜头参数或原始颜色缓冲。
 
+## 全场 Backface Distance Fields（实验，待审查）
+
+新增稳定ID20 `bdf-global` / ID21 `sdf-global-reference`。来源为 Bán/Bálint/Valasek, GRAPP2025, DOI `10.5220/0013251700003912`，https://www.scitepress.org/publishedPapers/2025/132517/pdf/index.html 。这是独立按论文实现；未复制第三方BDF代码，未找到可核验完整开源实现不代表不存在。新源码标记MIT；论文版权不因此改变。
+
+真实Falcor场景三角经世界变换导出，CPU BVH做最近三角点/合格backface查询，内部用SDF。节点候选覆盖±一格三线性影响域，近表SDF回填为自选5³邻域（插值与中心差分带），不是论文规定唯一stencil。两场同网格/符号/R16Float量化与硬件三线性，共享signed marcher；完全独立全场，不经brick/Brixelizer/ROMA。默认`globalResolution=128`，范围16..256，最多20000三角；上传两场占`4*N³`字节，构建CPU scratch另计，`globalCpuBuildMs`是CPU拓扑验证/BVH与双场联合构建，排除GPU导出/读回/上传，不是trace性能排名。GPU峰值计入双场+导出+实例，CPU scratch使用显式上界规划估计（非精确heap测量），受memoryLimitMiB限制。`cellSize`仍为用户旧算法配置，实际global节点间距独立为`globalActualCell`，不会污染切回旧算法。
+
+只面向静态、闭合、一致朝外、无自交、无嵌套分量mesh。当前检查精确世界坐标焊接边拓扑、逐分量正体积、分量AABB分离、逐分量inside节点、退化/非finite；组件AABB重叠（含嵌套）一律拒绝，未完成单分量自交、局部薄翼可解析性检查，因此这些仍是输入前提而非已完整自动保证。无inside节点薄体拒绝，不通过增厚绕过。
+
+外部按论文Algorithm3实际`b`（不是理论`b-epsilon`）signed迭代，`abs(r)<.01*cell`命中，负步向后。内部起点使用独立forward-exit SDF扩展。默认越全场域为经验miss，非形式保守保证；`globalStrict=true`将跨域保留未决。finite用户tmax跨步先端点括区回退，否则未决。result.y仅主循环迭代数，不是总field采样数（初始、端点、二分不计）；CPU observer保存所有实际采样点。result.w独立定义：1预算、2非finite/无进展、4反向越区间、8回退括区命中、16未决；未决必须计入质量分母。128³固定CPU案例仍有18个绝对FNFP（SDF/BDF合计）；BDF未新增FNFP，预登记成对深度误差增量P99最大.05393h、max .06089h，非mesh绝对正确保证。r2静态预翻面镜像cube六轴GPU回归、global→hwrt/dda的cellSize=.2往返已实测；动态镜像instance flag与混合mirrored资产未覆盖，不用于正式比较。finite inside出口已有轴向实测，但inside endpoint括区分支仅静态核验；原“窄段”float打包后为零宽，不能声称正宽窄段覆盖。现有小回放不替代正式输入计时前质量门。
+
+```powershell
+python scripts/falcor-traversal/build_plugin.py --reference-root C:/workspace/1116GitFalcor/Falcor --output build/global-bdf-1201 --native-sdk build/amd-native/FidelityFX-SDK
+# 独立cwd执行，禁止同时运行其他Mogwai；本脚本只正确性不计时
+build/global-bdf-1201/runtime/Mogwai.exe --headless --script C:/workspace/1124RayTracing/scripts/falcor-traversal/global_bdf_qa.py
+```
+
+CPU QA入口`global_bdf_cpu_qa.cpp`（C++17）参数：`output.json resolution failed-rays.jsonl`。GPU/CPU raw均在`build/global-bdf-1201/`。40³开发档凹体/球mesh存在与同场SDF共有FN/FP/深度误差，R16F/三线性未证明保守；不能以box FNFP0外推通用正确，独立8agent审查前不作性能对比。
+
+## 完整场景逐步球精确参考（本地独立查看器）
+
+`build/global-bdf-fullscene-viewer-1203/` 是独立 **CPU几何距离参考**，不是上文R16F生产场/性能结果。`ExportScene.cpp` + `export.py` 用实际Falcor世界float导出完整262267三角（48字节/三角），无20000门；背景与查询均为opaque双面、无alpha裁剪。`FullSceneDistance.h` 同一完整BVH计算nearest全场SDF/UDF与experimental closed-backface/sheet-unconditional BDF，`FullSceneViewer.cpp` 重新生成完整轨迹，显示值与采用的步进值一致；SDF球半径固定物理1倍并标记最近触点，BDF球不要求无穿透。开放几何无全局signed定义；当前实际float保守拓扑/AABB路由closed=0，全部为sheet，因此本次BDF退化为UDF，不能宣称BDF增益。
+
+CPU准备：`python -I build/global-bdf-fullscene-viewer-1203/prepare.py --viewer`，`freeze.py` 固定DLL、shader、场景、ray和导出指纹。需先协调GPU，才运行 `launch.py --smoke`；独立run/cwd不覆盖历史。`verify.py --capture <capture-info.json> --out <全新目录>` 对所有记录的SDF球用独立平面/三边距离穷举全262267三角，检验最近切触/更近三角与固定数值tol，不缩球、不删三角。初始6射线两轨迹62球CPU测试最大半径误差1.223e-8；GPU查看器验收状态见本地实际run，不以CPU通过替代。旧`global-bdf-step-viewer-1203`只有776三角场，不是full-scene；原ray33起点半径2.474609375 vs完整实际最近距0.303970443893，历史失败证据保留。
+
 ## 构建和使用
 
 完整Falcor环境中，构建CMake目标`RayTraversalExperiment`。本机已有兼容Release运行库时，也可只构建插件并创建隔离运行目录：
@@ -53,7 +77,7 @@ Python中可通过`graph.getPass("Experiment")`取得实例，设置`enabled`、
 
 ## 生成和资源限制
 
-首次启用、改变格子或场景几何后，才在GPU上读取实例顶点/变换、执行保守triangle-box SAT体素化。SDF、层级和ROMA均按所选算法延迟构建。未经过CPU重新加载glTF/FBX，不读回几何来建场。ROMA仍是全场景版本，未实现空间分块。
+原GPU路径首次启用、改变格子或场景几何后，才在GPU上读取实例顶点/变换、执行保守triangle-box SAT体素化；原SDF、层级和ROMA均按所选算法延迟构建，不经CPU重新加载glTF/FBX或读回几何。新增global BDF/SDF-reference不属于该路径：GPU导出世界三角后CPU读回，BVH联合构建两场再上传。ROMA仍是全场景版本，未实现空间分块。
 
 旧五个 Brixelizer adapter 模式已于2026-12-01移除；shader ID 10..14 保持空洞，避免其余算法错分派。Snap16 使用独立 `BuildBrickRomaHierarchy.cs.slang` 建层。`brixelizerBuildMs/Bytes/ActiveBricks` 仅作为 Snap16 既有统计键兼容保留（不代表旧 adapter 存在）；旧 atlas 验证和计数回读键已删除。
 

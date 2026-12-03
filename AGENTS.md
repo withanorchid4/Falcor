@@ -6,6 +6,7 @@
 
 - Falcor 实验插件：`Source/RenderPasses/RayTraversalExperiment/`，Pass 名 `RayTraversalExperiment`，默认关闭。
 - 使用与构建：`scripts/falcor-traversal/README.md`、`scripts/falcor-traversal/build_plugin.py`。
+- 独立开放 synthetic 密度场景：`scripts/simple-density-scenes/README.txt`、`scripts/scenes/SimpleDensitySponzaScale.pyscene` / `SimpleDensitySquareScale.pyscene`；真实 Scene rebuild GUI，1..1024 个分离闭合 box，无墙/地面，非 Cornell/源模型子集。CPU 构建/拓扑/全周期间距验证已过，GPU 预览待验；固定 reference bounds 只是 metadata，未覆盖生产场 grid，未宣称 BDF 动态更新支持。
 - 独立 Python/WGPU 实验：`scripts/sdf-benchmark/`（旧 `scripts/brixelizer-benchmark/` 仅为已禁用历史归档）。不能把其绝对耗时与 Falcor/DX12 不同批次数据直接混用。
 - AMD 独立原生 sample：`scripts/amd-brixelizer-native/README.md`；本机 SDK/产物通常位于 `build/amd-native/FidelityFX-SDK/`，该路径属于本地依赖而非保证存在的仓库源码。
 - 实验报告：`实验报告/`。`build/` 下原始数据、临时源码和 runtime 是本地实验归档，不保证被 Git 跟踪或在其他机器存在。
@@ -31,6 +32,20 @@
 | `hwrt` | `Trace.cs.slang` | Falcor 场景 AS 上 inline RayQuery，不透明三角形参考，不含材质透明裁剪。 |
 | `amd-brixelizer-native` | `NativeBrixelizer.cpp/.h`、`NativeBrixelizer.cs.slang` | **官方 SDK 建场、更新与原样 `FfxBrixelizerTraverseRaw` 查询**。已接好，不要再次从头移植原生外层。Falcor 内仍是追踪实验，不是完整 Brixelizer GI。 |
 | `aabb-roma-brick-snap16` | `BrickRoma.slang`、`BuildBrickRoma.cs.slang` | 独立直接三角建场，单体积 16/4/1 层级；brick 内 16 向局部 7³ occupancy，R8Uint tile。不是原生外层仅替换 SDF 的严格 A/B。 |
+
+### 全场 BDF 实验（新增，待独立审查）
+
+- `bdf-global`（ID20）与 `sdf-global-reference`（ID21）：`GlobalBDF.h` CPU BVH 精确三角最近点/合格背面查询，`ExportGlobalGeometry.cs.slang` 导出真实 Falcor 世界空间三角，R16Float 双场、相同网格/符号/共享 `GlobalBDF.slang` signed marcher；不使用 Brixelizer/brick/ROMA。
+- `globalResolution` 默认128，允许16..256，首版限制20000三角。闭合、一致朝外、无自交/无嵌套分量为输入前提；边拓扑、逐连通分量正体积、分量AABB分离与逐分量inside节点有拒绝检查，但尚未完整检测单分量自交、局部薄翼解析能力，不能宣称任意mesh严格安全。
+- 外部按论文 Algorithm3 signed 步进，内部起点为独立forward-exit扩展。`globalStrict=true` 保留越域未决；默认实验模式越全场域记经验miss（不是保守证明），用户有限tmax仍保留未决。result.w flags 1预算/2非finite/4反向越区间/8回退括区命中/16有限段或strict越界未决。
+- 近表回填采用节点±2格（5³）SDF邻域；R16F/插值非天然保守，开发40³凹体/球mesh存在与SDF共有的FN/FP/深度误差，详见 `build/global-bdf-1201/`；默认128³ CPU复核已完成，仍保留SDF/BDF合计18个绝对FNFP；r2静态镜像box与有限区间GPU检查、凹体/球少量同输入回放已有证据，但不替代正式同模型质量门。独立复审全部无阻塞前不作性能结论。
+- 正确性入口：`scripts/falcor-traversal/global_bdf_cpu_qa.cpp`、`global_bdf_qa.py`；只输出质量，不做BDF/SDF耗时排名。
+- 完整场景逐步球参考（独立本地实验，不是原R16F算法修复/性能结果）：`build/global-bdf-fullscene-viewer-1203/`。独立export直接取实际Falcor世界float三角262267个，全部opaque双面；同一完整BVH查询SDF/UDF nearest以及experimental closed背面+sheet unconditional BDF。SDF轨迹步进值与显示半径一致；sign仅由保留closed定义，开放面两侧始终是距离候选，BDF球允许跨表面；组件边拓扑/正体积检查后AABB仅宽相，triangle SAT接触/包含窄相仍保守转sheet，单组件自交未全检。`bdf-fix-r1/`修正AABB假阳性导致closed全清零：实际float32候选32comp/28420tri，30对仅AABB重叠、2对表面接触，保留29comp/13908closed及248359sheet，全262267tri未删改；128点BVH与全tri穷举距离一致、2点BDF严格增大，合成inside/open双侧/contact/nested回归通过，CPU插件已构建，独立审查与修复版GPU待验；不是任意mesh安全证明。CPU初检6射线两轨迹62球独立穷举全三角，最大半径误差1.223e-8世界单位；GPU查看器仍待主线程验收。旧`global-bdf-step-viewer-1203`仅776三角场，不能称完整Sponza SDF球；旧ray33半径2.474609375在实际完整场最近距0.303970443893处穿22969三角，历史归档保留。
+- 完整 Sponza 开放几何 CPU 原型：`global_bdf_open_sponza_cpu_qa.cpp`、`global_bdf_open_sponza_route.cpp`、`global_bdf_open_sponza_resolve.cpp`、实验专用 `global_bdf_open_sponza_fixed_field.h`；入口 `run_global_bdf_open_sponza_cpu.py`。保留262267三角，全部opaque/双面、无alpha裁剪，CPU glTF双精度变换不冒充Falcor float导出。确定性组件检查后14404 closed tri的128³建场因无内部节点失败；冻结该网格后几何解析度路由将13628 tri转sheet，776 closed BDF+261491 SAT sheets两独立query。`build/global-bdf-open-sponza-1202/mixed-r4/` 的4096射线有3865严格未决，仅231已决hit，不能以已决0FN/FP宣称质量通过；closed查询已决最大深差17.6858，hybrid对opaque三角最大深差1.46936。`control-r4/` 全UDF仅输入/查询控制，对cell GT零FN/FP，但opaque三角FP445、最大深差7.00131，不是BDF测试；两者sheet网格锚点不同，非严格同grid A/B。未接GPU/生产默认、不做性能结论，待独立审查。
+- SDF基准的成对复测与诊断归档：`build/global-bdf-paired-sponza-1202/`。固定mixed-r4输入，仅切换closed SDF/BDF，sheet相同；共有SDF错误不作为新增回归。CPU发现3条命中转未决及交点偏差；GPU原`gpu/`复用单GpuTimer的计时已证读数滞后一dispatch，旧速度结论无效，原质量结果保留。`diagnosis-timing-r1/mechanism-run-0/`确认每样本新建并保留timer可正确对应当前dispatch。`valid-subset-r1/`使用776三角独立DXR BLAS/TLAS参考，对4096射线筛出m0硬件36条、m1显式插值34条双方误差均≤0.01h的正常命中；完整field调用均值SDF→BDF为5.3611→5.7500、5.1176→5.6176，采样增加7.25%/9.77%。GPU计时65536为这些射线的热缓存重复批次，不是全Sponza或完整hybrid；采样计数版与计时版逐bit一致。原全量与过滤原因均保留。
+- 256闭合box的GPU SDF/BDF成对测试：报告 `实验报告/1203.简单闭合几何场景SDF与BDF成对测试.md`，数据 `build/simple-density-sdf-bdf-compare-1203/`，输入 `data/experiments/simple-density-ray2075-v1/`。3072三角/4096射线、生产128³ R16F、硬件m0/i1/strict1，仅切换field；全量不筛共有错误。真实场调用18649→18148（-2.69%），3进程全量65536热缓存重复批次中位GPU延迟降8.36%/8.67%/2.67%；新建且保活的独立timer避免已证旧滞后。两侧hit/state相同，无新增漏交/误报/未决；0.01h深度门新增33条、改善27条，净增6。双方共有2112未决及大深度误差仍在报告；该结果不是无损替换或完整GI收益。
+- 插值精度契约实验开关 `globalManualInterpolation` 默认false（hardware reference），仅global20/21生效；true保留相同R16F节点，按原float UV反推节点坐标并8Load/precise FP32三线性，与区间开关正交。两开关均映射compile-time define并进入trace cache key，避免未选precise分支参与旧baseline编译；i0m0仅保留原globalStrict CB布局。动机是理想插值算法假设与近似硬件过滤不一致，不是已证驱动bug；不改epsilon或质量门，CPU `global_bdf_interpolation_qa.py`仅验证固定UV算术，不代表生产GPU已过。
+- 区间根因修复实验开关 `globalIntervalFix` 默认false，保留旧reference；true使用不内缩的闭区间端点、显式user/domain出口分类及trace专用地址clamp。CPU `trace` 尾部同名bool默认false。`global_bdf_marcher_regression.cpp` 显式true跑注入场回归；singleton仅查询一次场谓词，非近零记nohit0，不是mesh无交证明。CPU通过不代表GPU或完整Bunny质量通过；halfgrid丢失的mesh根不能由出口修复恢复。
 
 ## 3. 必须区分的两版 Brixelizer 与独立 GI sample
 

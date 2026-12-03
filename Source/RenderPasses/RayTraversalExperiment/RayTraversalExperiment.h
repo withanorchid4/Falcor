@@ -52,6 +52,9 @@ public:
     void runGVDBQA(const std::string& directory);
     void runGVDBSourceQA(const std::string& directory);
     void runGodotQA(const std::string& directory);
+    // Explicit offline Bunny capture only; never enabled by normal rendering.
+    void captureBunnyDiagnostic(const std::string& directory);
+    std::string mBunnyDiagnosticDirectory;
 
 private:
     ref<ComputePass> program(const std::string& file, const std::string& entry, bool scene = false);
@@ -59,6 +62,15 @@ private:
     void bindGrid(const ShaderVar&, uint2 frameDim);
     void buildBase(RenderContext*);
     void buildSDF(RenderContext*);
+    void buildGlobalField(RenderContext*);
+    uint32_t mGlobalResolution = 128;
+    float mGlobalCell = 0;
+    bool mGlobalStrict = false;
+    bool mGlobalManualInterpolation = false; // Optional FP32 interpolation of unchanged R16F nodes.
+    bool mGlobalIntervalFix = false; // Experiment switch; old reference remains default pending GPU review.
+    ref<Texture> mpGlobalSDF, mpGlobalBDF;
+    uint64_t mGlobalCorrected = 0, mGlobalMissing = 0;
+    double mGlobalHalfError = 0, mGlobalBuildMs = 0;
     void buildBinary(RenderContext*);
     void buildPacked(RenderContext*);
     void buildGodotPacked(RenderContext*);

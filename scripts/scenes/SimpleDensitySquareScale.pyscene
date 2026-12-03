@@ -1,0 +1,5 @@
+"""Synthetic open boxes at Emerald Square source extent; NOT Square/Cornell."""
+from pathlib import Path
+import runpy
+module = runpy.run_path(str(Path(__file__).with_name("simple_density_scene.py")))
+module["populate_entry"](sceneBuilder, "square")

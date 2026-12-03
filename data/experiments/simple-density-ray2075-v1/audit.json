@@ -1,0 +1,64 @@
+{
+  "config": {
+    "scale": "sponza",
+    "count": 256,
+    "motion": false
+  },
+  "eye": [
+    20.947969436645508,
+    18.281320571899414,
+    22.57280731201172
+  ],
+  "target": [
+    -0.48415136337280273,
+    5.211963176727295,
+    -0.3095245361328125
+  ],
+  "bounds": [
+    [
+      -15.051451683044434,
+      -0.5356382727622986,
+      -9.280771255493164
+    ],
+    [
+      14.115738868713379,
+      10.966452598571777,
+      8.651954650878906
+    ]
+  ],
+  "expandedBounds": [
+    [
+      -15.773838216010835,
+      -1.2580248057287,
+      -10.003157788459566
+    ],
+    [
+      14.83812540167978,
+      11.68883913153818,
+      9.374341183845308
+    ]
+  ],
+  "extent": 36.119326648320076,
+  "far": 106.20547557247171,
+  "generatedRaysBitwiseMismatchIDs": [],
+  "hashes": {
+    "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\SimpleDensityStepViewer.cpp": "ab825b87db2c588dbfafbad7084398887a0f0524625d80b9745c3c7bb47ec1a8",
+    "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\FullSceneDistance.h": "050edafd98bf3db6681dfe1830a6ae99505c3420f22f34d2257efc20b1f794ba",
+    "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\GlobalBDF.h": "26e316dca178a4c4c3c14072cb10ba4edee2e567d372ac6a5529f944348e2082",
+    "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\viewer.py": "2def41dee30a766c7ebb9f99a90bec8ddb09e601b5131bb0a5c5d9280aabb3d9",
+    "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\plugin\\SimpleDensityStepViewer.dll": "ae17dadad86485e88aba043bac1a9b3d447192ff870ea56a582646b3ccd87549",
+    "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\runs\\interactive-8i1gsfsx\\captures\\world-triangles-f32x4.bin": "b4fdaa6daa56a6081b70199580d9d19d693ff4f4e541019bdb7cf0e179f372d0",
+    "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\runs\\interactive-8i1gsfsx\\captures\\rays-f32.bin": "f375725978562706ed13c7dd8ba8cb0905a43781aba59cddef95ca99deb565ea"
+  },
+  "manifestHashMatches": {
+    "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\SimpleDensityStepViewer.cpp": true,
+    "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\FullSceneDistance.h": true,
+    "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\GlobalBDF.h": true,
+    "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\viewer.py": true,
+    "C:\\workspace\\1124RayTracing\\build\\simple-density-step-viewer-1203\\plugin\\SimpleDensityStepViewer.dll": true
+  },
+  "interactiveVsSmoke": {
+    "world-triangles-f32x4.bin": true,
+    "rays-f32.bin": true
+  }
+}

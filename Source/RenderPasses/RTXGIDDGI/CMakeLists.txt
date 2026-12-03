@@ -15,6 +15,10 @@ target_sources(RTXGIDDGI PRIVATE
     AmdGI12LightSampler.slang
     AmdGI12Light.cs.slang
     AmdGI12Trace.slang
+    KajiyaRTDGI.cpp
+    KajiyaRTDGI.slang
+    KajiyaRTDGINativePacking.slang
+    KajiyaRTDGINativeSampling.slang
     KajiyaCache.cpp
     KajiyaCache.slang
     KajiyaCache.cs.slang
@@ -49,6 +53,7 @@ target_sources(RTXGIDDGI PRIVATE
     DDGIReconstruct.h
     DDGIReconstruct.cs.slang
     ReSTIRGather.slang
+    UnifiedFinalGather.slang
     RTXGIDDGI.rt.slang
     WorldRadianceCache.rt.slang
     WorldRadianceCache.slang
@@ -101,3 +106,13 @@ add_custom_target(RTXGIDDGIShaders
 )
 set_target_properties(RTXGIDDGIShaders PROPERTIES FOLDER "Misc")
 add_dependencies(RTXGIDDGI RTXGIDDGIShaders)
+# Exact pinned native LUT, not a generated blue-noise replacement.
+add_custom_command(TARGET RTXGIDDGIShaders POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${FALCOR_OUTPUT_DIRECTORY}/data/kajiya"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${PROJECT_SOURCE_DIR}/build/kajiya-reference-9fdec0f/assets/images/bluenoise/256_256/LDR_RGBA_0.png"
+        "${FALCOR_OUTPUT_DIRECTORY}/data/kajiya/LDR_RGBA_0.png"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${PROJECT_SOURCE_DIR}/build/kajiya-reference-9fdec0f/assets/images/bluenoise/COPYING.txt"
+        "${FALCOR_OUTPUT_DIRECTORY}/data/kajiya/BlueNoise-CC0.txt"
+    VERBATIM)

@@ -24,6 +24,7 @@ const ChannelList kInputs = {
     {"vbuffer", "gVBuffer", "Camera surface visibility"},
     {"viewW", "gViewW", "Camera view direction", true},
     {"mvec", "gMotionVectors", "Screen-space motion vectors (optional)", true},
+    {"rtdgiOcclusion", "gKrtOcclusion", "RTDGI AO visibility: 1 open, 0 occluded (optional, default 1)", true},
     {"directLighting", "gDirectLighting", "External direct lighting including emission and background (RTXDI)", true},
 };
 const ChannelList kOutputs = {
@@ -157,6 +158,7 @@ Properties RTXGIDDGI::getProperties() const
     p["restirSpatialPasses"] = mOptions.restirSpatialPasses;
     p["restirIntegrateRadius"] = mOptions.restirIntegrateRadius;
     p["restirFullResolution"] = mOptions.restirFullResolution;
+    p["kajiyaRTDGI"] = mOptions.kajiyaRTDGI;
     p["restirGather"] = mOptions.restirGather;
     p["restirHistoryLength"] = mOptions.restirHistoryLength;
     p["restirMaxAge"] = mOptions.restirMaxAge;
@@ -280,6 +282,7 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         else if (name == "restirSpatialPasses") next.restirSpatialPasses = value;
         else if (name == "restirIntegrateRadius") next.restirIntegrateRadius = value;
         else if (name == "restirFullResolution") next.restirFullResolution = value;
+        else if (name == "kajiyaRTDGI") next.kajiyaRTDGI = value;
         else if (name == "restirGather") next.restirGather = value;
         else if (name == "restirHistoryLength") next.restirHistoryLength = value;
         else if (name == "restirMaxAge") next.restirMaxAge = value;
@@ -433,6 +436,19 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         "Invalid UE World Cache clipmap/continuation settings.");
     if (next.worldCacheFirstRadius != mOptions.worldCacheFirstRadius || next.worldCacheResolution != mOptions.worldCacheResolution)
         mWorldCacheReset = true;
+    if (next.kajiyaRTDGI)
+    {
+        FALCOR_CHECK(!next.amdGI12 && !next.restirGather && !next.rasterProbeUpdate && !next.useRTXDI &&
+            next.commonCacheGather && next.gatherDiffuse && !next.gatherSpecular,
+            "Kajiya RTDGI supports opaque Lambertian triangle scenes, common diffuse caches, no RTXDI/ReSTIR/raster/AMD native pipeline.");
+        next.finalGather = true;
+        next.halfResolutionGather = false; // Dedicated half-res reservoirs resolve directly to full resolution.
+        next.useWRC = false;
+    }
+    if (next.kajiyaRTDGI != mOptions.kajiyaRTDGI)
+    { mKajiyaRTDGI.reset = true; mRebuildPrograms = true; requestRecompile(); }
+    if (next.enableGI != mOptions.enableGI) mKajiyaRTDGI.reset = true;
+    if (refreshLighting) mKajiyaRTDGI.reset = true;
     // Compare normalized options: native gather may force half/FG off above.
     if (next.halfResolutionGather != mOptions.halfResolutionGather || next.restirGather != mOptions.restirGather ||
         next.finalGather != mOptions.finalGather || next.enableGI != mOptions.enableGI ||
@@ -467,6 +483,8 @@ void RTXGIDDGI::setScene(RenderContext* context, const ref<Scene>& scene)
     mAmdGI12 = AmdGI12State{};
     mWorldCacheReset = true;
     mKjReset = true;
+    mKajiyaRTDGI.reset = true;
+    mKajiyaRTDGI.valid = false;
     mpRestirInitial = mpRestirTemporal = mpRestirSpatial = mpRestirHistory = nullptr;
     mRestirHistoryValid = false;
     mRestirResetPending = true;
@@ -522,13 +540,21 @@ void RTXGIDDGI::onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags
     // UE World Cache adapts continuous lighting/material/geometry changes through
     // its persistent history. Keep hard invalidation for camera cuts/scene replacement.
     if (is_set(flags, U::CameraSwitched)) mWorldCacheReset = true;
+    // RTDGI validates ordinary light changes periodically instead of discarding its screen history.
+    const auto rtdgiHardChanges = U::MeshesChanged | U::SceneGraphChanged | U::GeometryChanged |
+        U::LightCountChanged | U::LightCollectionChanged | U::MaterialsChanged | U::EmissiveMaterialsChanged |
+        U::EnvMapChanged | U::RenderSettingsChanged | U::RecompileNeeded | U::CameraSwitched;
+    if (is_set(flags, rtdgiHardChanges)) mKajiyaRTDGI.reset = true;
     // Camera motion is reprojected. Invalidate cached radiance on lighting/geometry/material edits.
     if (is_set(flags, cacheChanges | U::CameraSwitched)) mRestirResetPending = true;
     // Camera::History is reported as CameraPropertiesChanged one frame after a
     // move. It must not invalidate the history that motion vectors reproject.
     if (is_set(flags, U::CameraPropertiesChanged) && mpScene &&
         is_set(mpScene->getCamera()->getChanges(), Camera::Changes::Frustum | Camera::Changes::Aperture | Camera::Changes::FocalDistance))
+    {
         mRestirResetPending = true;
+        mKajiyaRTDGI.reset = true;
+    }
 }
 
 void RTXGIDDGI::buildRayProgram(RayProgram& ray, const char* shader, const char* entry)
@@ -556,6 +582,27 @@ void RTXGIDDGI::buildRayProgram(RayProgram& ray, const char* shader, const char*
     ray.program = Program::create(mpDevice, desc, defines);
     ray.program->setTypeConformances(mpScene->getTypeConformances());
     ray.vars = nullptr;
+    ray.compute = nullptr;
+    // Native RTDGI kernels are compute, not raygeneration emulations. The common
+    // library keeps the scene/material bridge identical across the two pipelines.
+    const std::string name(entry);
+    if (name.rfind("kjRtdgi", 0) == 0 && name != "kjRtdgiValidate" && name != "kjRtdgiCandidate")
+    {
+        ProgramDesc computeDesc;
+        computeDesc.setShaderModel(ShaderModel::SM6_6);
+        computeDesc.addShaderModules(mpScene->getShaderModules());
+        computeDesc.addShaderLibrary(shader).csEntry(entry);
+        computeDesc.addTypeConformances(mpScene->getTypeConformances());
+        auto computeDefines = defines;
+        computeDefines.add("KAJIYA_RTDGI", "1");
+        computeDefines.add("KAJIYA_CACHE", mOptions.kajiya ? "1" : "0");
+        computeDefines.add("LUMEN_WORLD_CACHE", mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya ? "1" : "0");
+        computeDefines.add("SHARC_CACHE", mOptions.sharc ? "1" : "0");
+        computeDefines.add("COMMON_CACHE_GATHER", mOptions.commonCacheGather ? "1" : "0");
+        ray.compute = ComputePass::create(mpDevice, computeDesc, computeDefines, false);
+        ray.compute->getProgram()->setTypeConformances(mpScene->getTypeConformances());
+        ray.program = ray.compute->getProgram();
+    }
 }
 
 void RTXGIDDGI::createPrograms()
@@ -568,6 +615,27 @@ void RTXGIDDGI::createPrograms()
     buildRayProgram(mTrace, kRayShader, "traceProbes");
     buildRayProgram(mRender, kRayShader, "render");
     buildRayProgram(mHalfGather, kRayShader, "gatherHalf");
+    if (mOptions.kajiyaRTDGI)
+    {
+        auto& k = mKajiyaRTDGI;
+        buildRayProgram(k.bridge, kRayShader, "kjRtdgiBridge");
+        buildRayProgram(k.composite, kRayShader, "kjRtdgiComposite");
+        buildRayProgram(k.reprojectionMap, kRayShader, "kjRtdgiReprojectionMap");
+        buildRayProgram(k.invalidityIntegrate, kRayShader, "kjRtdgiInvalidityIntegrate");
+        buildRayProgram(k.aoTrace, kRayShader, "kjRtdgiAOTrace");
+        buildRayProgram(k.aoSpatial, kRayShader, "kjRtdgiAOSpatial");
+        buildRayProgram(k.aoUpsample, kRayShader, "kjRtdgiAOUpsample");
+        buildRayProgram(k.aoTemporal, kRayShader, "kjRtdgiAOTemporal");
+        buildRayProgram(k.reproject, kRayShader, "kjRtdgiReproject");
+        buildRayProgram(k.validate, kRayShader, "kjRtdgiValidate");
+        buildRayProgram(k.candidate, kRayShader, "kjRtdgiCandidate");
+        buildRayProgram(k.temporal, kRayShader, "kjRtdgiTemporal");
+        buildRayProgram(k.spatial, kRayShader, "kjRtdgiSpatial");
+        buildRayProgram(k.resolve, kRayShader, "kjRtdgiResolve");
+        buildRayProgram(k.temporalFilter, kRayShader, "kjRtdgiTemporalFilter");
+        buildRayProgram(k.spatialFilter, kRayShader, "kjRtdgiSpatialFilter");
+        k.reset = true;
+    }
     buildRayProgram(mRestirInitialProgram, kRayShader, "restirInitial");
     buildRayProgram(mRestirTemporalProgram, kRayShader, "restirTemporal");
     buildRayProgram(mRestirSpatialProgram, kRayShader, "restirSpatial");
@@ -1028,6 +1096,8 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     changed |= ray.program->addDefine("OUTPUT_RESTIR_DEBUG", data.getTexture("restirDebug") ? "1" : "0");
     changed |= ray.program->addDefine("RESTIR_MOTION", data.getTexture("mvec") ? "1" : "0");
     changed |= ray.program->addDefine("RESTIR_GATHER", restirActive() ? "1" : "0");
+    changed |= ray.program->addDefine("KAJIYA_RTDGI", mOptions.kajiyaRTDGI ? "1" : "0");
+    changed |= ray.program->addDefine("KAJIYA_RTDGI_OCCLUSION", data.getTexture("rtdgiOcclusion") ? "1" : "0");
     // Only the camera programs read the final-gather caches; probe/WRC tracers never do.
     const bool gatherProgram = &ray == &mRender || &ray == &mHalfGather;
     const bool useWrcLookup = gatherProgram && wrcActive() && mOptions.enableGI;
@@ -1035,12 +1105,14 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     changed |= ray.program->addDefine("FINAL_GATHER_WRC", useWrcLookup ? "1" : "0");
     changed |= ray.program->addDefine("FINAL_GATHER_SCREEN_CACHE", useScreenCache ? "1" : "0");
     if (changed) ray.vars = nullptr;
-    if (!ray.vars)
+    if (!ray.vars && !ray.compute)
     {
         ray.vars = RtProgramVars::create(mpDevice, ray.program, ray.table);
         mpSampleGenerator->bindShaderData(ray.vars->getRootVar());
     }
-    auto root = ray.vars->getRootVar();
+    if (ray.compute && (changed || !ray.compute->getVars())) ray.compute->setVars(nullptr);
+    auto root = ray.compute ? ray.compute->getRootVar() : ray.vars->getRootVar();
+    if (ray.compute) mpSampleGenerator->bindShaderData(root);
     if (mOptions.amdGI12) bindAmdGI12(root);
     else if (mOptions.kajiya) bindKajiya(root);
     else if (mOptions.sharc) bindSharc(root);
@@ -1073,6 +1145,12 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
         root["gReservoirTemporal"] = mpRestirTemporal;
         if (data.getTexture("mvec")) root["gMotionVectors"] = data.getTexture("mvec");
         if (data.getTexture("restirDebug")) root["gRestirDebug"] = data.getTexture("restirDebug");
+    }
+    if (mOptions.kajiyaRTDGI)
+    {
+        bindKajiyaRTDGI(root);
+        if (data.getTexture("rtdgiOcclusion")) root["gKrtOcclusion"] = data.getTexture("rtdgiOcclusion");
+        if (data.getTexture("mvec")) root["gMotionVectors"] = data.getTexture("mvec");
     }
     root["gVBuffer"] = data.getTexture("vbuffer");
     root["gViewW"] = data.getTexture("viewW");
@@ -1256,6 +1334,7 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
         mpEnvMapSampler = std::make_unique<EnvMapSampler>(mpDevice, EnvMap::create(mpDevice, safeTexture));
     }
     if (mRebuildPrograms) createPrograms();
+    if (mOptions.kajiyaRTDGI) prepareKajiyaRTDGI(context, dim);
     if (mOptions.amdGI12) prepareAmdGI12(context,data);
     else if (mOptions.kajiya) prepareKajiya(context);
     else if (mOptions.sharc) prepareSharc(context);
@@ -1379,6 +1458,8 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
         mRestirPreviousOffset = mGatherOffset;
         mRestirHistoryValid = true;
     }
+    if (mOptions.kajiyaRTDGI && mOptions.enableGI) executeKajiyaRTDGI(context, data);
+    else mKajiyaRTDGI.stageMask = 0;
     drawWrcCells(context, data.getTexture("color"));
     drawProbeVisualization(context, data);
     mStatus = mOptions.update ? (wrcActive() ? "Updating probes via active WRC cells; final gather reads screen/WRC caches." : "Updating probes with original per-ray shading.") :
@@ -1394,6 +1475,18 @@ Properties RTXGIDDGI::getStats() const
 {
     Properties stats = getProbeCaptureStats();
     stats["cacheResourceStats"] = getCacheResourceStats();
+    stats["kajiyaRTDGI"] = mOptions.kajiyaRTDGI;
+    stats["kajiyaRTDGIHistoryValid"] = mKajiyaRTDGI.valid;
+    stats["kajiyaRTDGIResetCount"] = mKajiyaRTDGI.resets;
+    stats["kajiyaRTDGIStageMask"] = mKajiyaRTDGI.stageMask;
+    stats["kajiyaRTDGIFrame"] = mKajiyaRTDGI.frame;
+    // Payload capacity only, intentionally separate from native backend cache accounting.
+    uint64_t rtdgiPixels = uint64_t(mKajiyaRTDGI.dim.x) * mKajiyaRTDGI.dim.y;
+    uint64_t rtdgiHalfPixels = uint64_t((mKajiyaRTDGI.dim.x+1u)/2u) * ((mKajiyaRTDGI.dim.y+1u)/2u);
+    stats["kajiyaRTDGIAllocatedBufferBytes"] = 0ull;
+    stats["kajiyaRTDGIAllocatedTextureBytes"] = mKajiyaRTDGI.allocatedTextureBytes;
+    stats["kajiyaRTDGIHalfWidth"] = (mKajiyaRTDGI.dim.x + 1u) / 2u;
+    stats["kajiyaRTDGIHalfHeight"] = (mKajiyaRTDGI.dim.y + 1u) / 2u;
     stats["commonScaleDiagnostics"] = mOptions.commonScaleDiagnostics;
     if (mOptions.commonScaleDiagnostics && mpCommonScaleStats)
     {

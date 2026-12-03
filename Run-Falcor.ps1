@@ -2,7 +2,7 @@ param(
     [string]$Scene = '',
     [ValidateSet('vulkan', 'd3d12')]
     [string]$Device = 'd3d12',
-    [ValidateSet('PathTracer', 'Probe', 'DDGI', 'WorldCache', 'SHaRC', 'Kajiya', 'SurfelGI')]
+    [ValidateSet('PathTracer', 'Probe', 'DDGI', 'DDGI-KajiyaRTDGI', 'WorldCache', 'SHaRC', 'Kajiya', 'SurfelGI')]
     [string]$Renderer = 'PathTracer',
     [ValidateSet('manual', 'auto', 'bake', 'load')][string]$Mode = 'manual',
     [ValidateRange(1, 65536)][int]$Samples = 2048,
@@ -56,6 +56,7 @@ if (-not $PSBoundParameters.ContainsKey('Scene')) {
     $rendererBox = New-Object System.Windows.Forms.ComboBox
     $rendererBox.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
     [void]$rendererBox.Items.Add('DDGI')
+    [void]$rendererBox.Items.Add('DDGI-KajiyaRTDGI')
     [void]$rendererBox.Items.Add('WorldCache')
     [void]$rendererBox.Items.Add('SHaRC')
     [void]$rendererBox.Items.Add('Kajiya')
@@ -70,9 +71,9 @@ if (-not $PSBoundParameters.ContainsKey('Scene')) {
     $form.Controls.Add($rendererBox)
 
     $note = New-Object System.Windows.Forms.Label
-    $note.Text = 'DDGI: configure Final gather in-app.'
-    $note.Location = New-Object System.Drawing.Point(110, 98)
-    $note.Size = New-Object System.Drawing.Size(250, 22)
+    $note.Text = 'DDGI-KajiyaRTDGI: new temporal final gather.'
+    $note.Location = New-Object System.Drawing.Point(20, 98)
+    $note.Size = New-Object System.Drawing.Size(340, 36)
     $form.Controls.Add($note)
 
     $launchButton = New-Object System.Windows.Forms.Button
@@ -101,7 +102,7 @@ if ($Scene -notin $availableScenes) {
     throw "Unknown scene '$Scene'. Available scenes: $($availableScenes -join ', ')."
 }
 
-if ($Renderer -in @('DDGI', 'WorldCache', 'SHaRC', 'Kajiya', 'SurfelGI')) {
+if ($Renderer -in @('DDGI', 'DDGI-KajiyaRTDGI', 'WorldCache', 'SHaRC', 'Kajiya', 'SurfelGI')) {
     if ($PSBoundParameters.ContainsKey('Device') -and $Device -ne 'd3d12') {
         throw "$Renderer requires D3D12 in this integration. Use -Device d3d12 or omit -Device."
     }

@@ -35,38 +35,29 @@ class CacheNativeComparisonContract(unittest.TestCase):
 
     def test_one_shared_fallback_and_raw_queries(self):
         shader = source('RTXGIDDGI.rt.slang')
-        common = shader.split('float3 commonCacheLocal(', 1)[1].split('// One camera-side reflection', 1)[0]
-        self.assertEqual(common.count('evaluateAnalyticDirect('), 1)
-        self.assertIn('evaluateAnalyticDirect(sd, material, true, sg)', common)
-        # WC/SH retain their single shared fallback. Kajiya owns local NEE
-        # separately because its cache contains incident indirect, not outgoing L.
-        amd = common.split('#if AMD_GI12_CACHE', 1)[1].split('#elif KAJIYA_CACHE', 1)[0]
-        kajiya = common.split('#elif KAJIYA_CACHE', 1)[1].split('#elif SHARC_CACHE', 1)[0]
-        wc_sh = common.split('#elif SHARC_CACHE', 1)[1]
-        self.assertEqual(wc_sh.count('return commonCacheLocal(sd, sg);'), 1)
-        self.assertEqual(amd.count('return commonCacheLocal('), 4)
+        unified = source('UnifiedFinalGather.slang')
+        lookup = unified.split('FinalGatherCacheResult commonCacheLookup(', 1)[1].split('float3 commonCacheConsume(', 1)[0]
+        self.assertNotIn('inout SampleGenerator', lookup)
+        self.assertNotIn('sampleNext', lookup)
+        self.assertNotIn('evaluateAnalyticDirect', lookup)
+        self.assertIn('sharcLookup(sharcHit(', lookup)
+        self.assertIn('wcLookupValid(', lookup)
+        amd = lookup.split('#if AMD_GI12_CACHE', 1)[1].split('#elif KAJIYA_CACHE', 1)[0]
+        self.assertEqual(amd.count('return fgCacheMiss();'), 4)
         self.assertIn('HashGridCache_FindCell(query,tile)', amd)
         self.assertIn('query.direction = segment/segmentLength; query.hit_distance = segmentLength;', amd)
-        self.assertIn('if (any(properties.emission > 0.f))', amd)
         self.assertNotIn('properties.diffuseReflectionAlbedo *', amd)
-        self.assertIn('return commonCacheLocal(sd, sg);', wc_sh)
-        self.assertNotIn('kjCacheLocal', wc_sh)
-        self.assertEqual(kajiya.count('kjCacheLocal(sd, sg)'), 2)
-        self.assertIn('properties.diffuseReflectionAlbedo * cached', kajiya)
-        self.assertIn('sharcLookup(sharcHit(', common)
-        self.assertIn('wcLookupValid(', common)
-        self.assertIn('if (hit) return finiteRadiance(cached, 0u);', common)
-        for forbidden in ('wcClampRadiance', 'wcLookupFiltered', 'HashGridGetVoxelSize',
-                          'segmentLength', 'primaryWeight', 'TraceRay(', 'sampleNext', 'for ('):
-            self.assertNotIn(forbidden, kajiya + wc_sh)
-        gather = shader.split('float3 gatherReflection(', 1)[1].split('[shader', 1)[0]
+        kajiya = lookup.split('#elif KAJIYA_CACHE', 1)[1].split('#elif SHARC_CACHE', 1)[0]
+        self.assertIn('fgCacheValue(cached, kFgIncidentIndirect)', kajiya)
+        self.assertIn('1u, false, rng, cached', kajiya)
+        self.assertNotIn('sg', kajiya)
+        gather = shader.split('float3 gatherReflection(', 1)[1].split('// Two specialized', 1)[0]
         self.assertEqual(gather.count('TraceRay('), 1)
-        self.assertIn('#if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE || KAJIYA_CACHE || AMD_GI12_CACHE)\n'
-                      '        radiance = commonCacheConsume(primary.posW, sd, sg);\n#elif SHARC_CACHE', gather)
-        # Legacy native WC clamp/filter and SHaRC path remain reachable when off.
-        self.assertIn('if (gWCFilter != 0u)', gather)
-        self.assertIn('radiance = wcClampRadiance(', gather)
-        self.assertIn('radiance = sharcQueryPath(', gather)
+        self.assertIn('finalGatherHitRadiance(primary.posW, sd, sample.wo, payload.hitT,', gather)
+        self.assertIn('return finiteRadiance(sample.weight * radiance, 3u);', gather)
+        self.assertIn('if (gWCFilter != 0u)', unified)
+        self.assertIn('radiance = wcClampRadiance(', unified)
+        self.assertIn('radiance = sharcQueryPath(sd, segmentLength, primaryWeight, sg);', unified)
         sharc = source('SharcTrace.slang')
         self.assertIn('#if SHARC_LOCAL_ONLY_GATHER', sharc)
         self.assertIn('segmentLength > cell * sqrt(3.f) && footprint > cell', sharc)

@@ -32,7 +32,7 @@ public:
     void renderUI(Gui::Widgets& widgets) override;
     void setScene(RenderContext* context, const ref<Scene>& scene) override;
     void onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags) override;
-    void reset() { mResetPending = true; mWorldCacheReset = true; mKjReset = true; }
+    void reset() { mResetPending = true; mWorldCacheReset = true; mKjReset = true; mKajiyaRTDGI.reset = true; }
     uint32_t getUpdatedFrames() const { return mUpdatedFrames; }
     const std::string& getStatus() const { return mStatus; }
     Properties getStats() const;
@@ -110,6 +110,7 @@ private:
         bool primaryShadingNormalCorrection = true; // Diagnostic A/B override; still honors the GBuffer policy.
         bool halfResolutionGather = false;
         bool jitterHalfGather = false;
+        bool kajiyaRTDGI = false; // Opt-in original-style diffuse screen pipeline, independent of cache backend.
         bool restirGather = false;
         bool restirTemporal = true;
         bool restirSpatial = true;
@@ -156,6 +157,7 @@ private:
         ref<Program> program;
         ref<RtBindingTable> table;
         ref<RtProgramVars> vars;
+        ref<ComputePass> compute; // RTDGI native non-ray stages only.
     } mTrace, mRender, mHalfGather;
     RayProgram mWrcTrace;
     ref<ComputePass> mpWrcBuild, mpWrcPrepare, mpWrcShade, mpWrcGather, mpWrcMaintain;
@@ -302,6 +304,30 @@ private:
     uint32_t mLastProbeBatchStart = 0, mLastProbeBatchCount = 0;
     uint64_t mProbeUpdatesTotal = 0;
     uint2 mGatherOffset = uint2(0);
+    struct KajiyaRTDGIState
+    {
+        RayProgram reproject, validate, candidate, temporal, spatial, resolve, temporalFilter, spatialFilter;
+        RayProgram aoTrace, aoSpatial, aoUpsample, aoTemporal, reprojectionMap, invalidityIntegrate;
+        // Native temporal SoA. Register-local samples never own persistent storage.
+        ref<Texture> radiance[2], rayOrigin[2], ray[2], reservoir[2], candidateMeta[2], hitNormal[2];
+        ref<Texture> candidateRadiance, candidateNormal, candidateHit, packedTemporal, spatialSamples[2];
+        ref<Texture> validationPre, validationCurrent, halfSSAO, bouncedRadiance[2], blueNoise;
+        ref<Texture> feedback[2], moments[2], reprojected, resolved, filtered, spatialFiltered;
+        uint64_t allocatedTextureBytes = 0;
+        ref<Texture> aoRaw, aoFiltered, aoFull, aoHistory[2], aoFinal;
+        ref<Texture> reprojection, invalidity[2];
+        ref<Texture> depth[2], halfDepth, halfNormal, packedNormal, geometricNormal, velocity;
+        RayProgram bridge, composite;
+        float4x4 previousView = float4x4::identity();
+        uint2 dim = uint2(0);
+        float4x4 previousViewProj = float4x4::identity();
+        uint32_t ping = 0, pass = 0, frame = 0, stageMask = 0;
+        uint64_t resets = 0;
+        bool valid = false, reset = true;
+    } mKajiyaRTDGI;
+    void prepareKajiyaRTDGI(RenderContext* context, uint2 dim);
+    void executeKajiyaRTDGI(RenderContext* context, const RenderData& data);
+    void bindKajiyaRTDGI(const ShaderVar& root);
     RayProgram mRestirInitialProgram, mRestirTemporalProgram, mRestirSpatialProgram, mRestirIntegrateProgram;
     ref<Buffer> mpRestirInitial, mpRestirTemporal, mpRestirSpatial, mpRestirHistory;
     ref<Buffer> mpRestirInput, mpRestirOutput;

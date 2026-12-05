@@ -7,7 +7,7 @@ import runpy
 def create_preview_graphs():
     directory = Path(__file__).parent
     graphs = {}
-    for name in ("PTReference", "TraditionalProbeGI", "RTXGIDDGI", "DDGIKajiyaRTDGI", "LumenWorldCache", "SHaRC", "Kajiya", "SurfelGI"):
+    for name in ("PTReference", "TraditionalProbeGI", "RTXGIDDGI", "DDGIKajiyaRTDGI", "LumenWorldCache", "SHaRC", "Kajiya", "KajiyaCacheRTDGI", "SurfelGI"):
         graphs[name] = runpy.run_path(str(directory / (name + ".py")))[name]
     return graphs
 
@@ -40,6 +40,7 @@ initial_graph = {
     "WorldCache": "LumenWorldCache",
     "SHaRC": "SHaRC",
     "Kajiya": "Kajiya",
+    "Kajiya-RTDGI": "KajiyaCacheRTDGI",
     "SurfelGI": "SurfelGI",
 }.get(renderer, "PTReference")
 try:

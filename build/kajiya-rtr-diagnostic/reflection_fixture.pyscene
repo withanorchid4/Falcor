@@ -1,0 +1,12 @@
+from falcor import *
+floor=StandardMaterial('MirrorFloor');floor.baseColor=float4(.95,.95,.95,1.);floor.metallic=1.;floor.roughness=.03
+wall=StandardMaterial('MatteWall');wall.baseColor=float4(.6,.6,.6,1.);wall.metallic=0.;wall.roughness=1.
+target=StandardMaterial('ReflectionTarget');target.baseColor=float4(.5,.02,.01,1.);target.roughness=1.;target.emissiveColor=float3(4.,.01,.01);target.emissiveFactor=1.
+def cube(name,size,position,material):
+    mesh=sceneBuilder.addTriangleMesh(TriangleMesh.createCube(float3(*size)),material)
+    node=sceneBuilder.addNode(name,Transform(translation=float3(*position)));sceneBuilder.addMeshInstance(node,mesh)
+cube('Mirror',(8,.1,8),(0,-.05,0),floor)
+cube('Wall',(8,4,.1),(0,2,-3),wall)
+cube('ColoredObject',(1.5,1.6,1.0),(0,.8,-1),target)
+light=PointLight('FixturePoint');light.position=float3(0,3,2);light.intensity=float3(20.);sceneBuilder.addLight(light)
+cam=Camera('ReflectionTest');cam.position=float3(0,2.2,5.);cam.target=float3(0,.5,-1.);cam.up=float3(0,1,0);cam.focalLength=24.;cam.frameHeight=24.;sceneBuilder.addCamera(cam);sceneBuilder.selectedCamera=cam

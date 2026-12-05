@@ -106,13 +106,13 @@ add_custom_target(RTXGIDDGIShaders
 )
 set_target_properties(RTXGIDDGIShaders PROPERTIES FOLDER "Misc")
 add_dependencies(RTXGIDDGI RTXGIDDGIShaders)
-# Exact pinned native LUT, not a generated blue-noise replacement.
+# Exact pinned native LUT vendored in data/kajiya; no reference checkout required.
 add_custom_command(TARGET RTXGIDDGIShaders POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "${FALCOR_OUTPUT_DIRECTORY}/data/kajiya"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${PROJECT_SOURCE_DIR}/build/kajiya-reference-9fdec0f/assets/images/bluenoise/256_256/LDR_RGBA_0.png"
+        "${PROJECT_SOURCE_DIR}/data/kajiya/LDR_RGBA_0.png"
         "${FALCOR_OUTPUT_DIRECTORY}/data/kajiya/LDR_RGBA_0.png"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${PROJECT_SOURCE_DIR}/build/kajiya-reference-9fdec0f/assets/images/bluenoise/COPYING.txt"
+        "${PROJECT_SOURCE_DIR}/data/kajiya/BlueNoise-CC0.txt"
         "${FALCOR_OUTPUT_DIRECTORY}/data/kajiya/BlueNoise-CC0.txt"
     VERBATIM)

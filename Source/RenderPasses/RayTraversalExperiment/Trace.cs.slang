@@ -5,6 +5,7 @@ import Scene.Scene;
 #endif
 #include "Common.slang"
 #include "Workload.slang"
+#include "ResultStatus.slang"
 cbuffer CameraCB {CameraData gCameraData;};
 RWTexture2D<float4> gResult;
 cbuffer WorkloadRayCB { uint gWorkloadDiffuse; uint gExternalSecondary; };
@@ -65,7 +66,12 @@ void main(uint3 id:SV_DispatchThreadID)
 #else
     gResult[id.xy]=traverse(ray.origin,ray.dir);
 #ifdef WORKLOAD_DIAGNOSTIC
-    if(gResult[id.xy].z>0) WC(20); else WC(21);
+    // Keep the 24-word ABI: ID17 unresolved/invalid/budget are not hit/miss.
+    // ID17 is not currently enabled by the host workload diagnostic gate.
+    if(ALGORITHM != 17 || resultStatus(ALGORITHM,gResult[id.xy]) == 0u) {
+        if(gResult[id.xy].z>0) WC(20); else WC(21);
+    }
+    // WC22 remains the raw budget bit, never an unresolved/invalid counter.
     if((uint(gResult[id.xy].w)&2u)!=0) WC(22);
     storeWorkload(id.xy,gFrameDim);
 #endif

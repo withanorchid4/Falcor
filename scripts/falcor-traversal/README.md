@@ -50,6 +50,8 @@ CPU准备：`python -I build/global-bdf-fullscene-viewer-1203/prepare.py --viewe
 
 新增独立`gvdb-source`，按上游HDDAState/rayCast/raySurfaceVoxelBrick与8³拓扑移植，不替换旧`hdda`。保留原epsilon、tie规则和256次迭代上限；只做接口适配与两处内存安全保护。flags数值2表示原迭代上限、4表示总watchdog；visits计主/叶/上升循环，不能与其他算法按同成本解释。构建采用本地矩形候选节点池，不是上游稀疏分配器。实际细网格性能明显恢复，但合成边界有未通过项，不能当作生产就绪替换。见[移植报告](../../实验报告/1201.GVDB源码忠实移植.md)。
 
+1204重新执行23组合成GPU输入，并完成广场/静态256盒四档24进程五方法同轮对比及HWRT误差统计；严格几何QA仍未通过。见[GVDB Source复测报告](../../实验报告/1204.GVDBSource正确性与两场景对比.md)；本地原始数据在`build/gvdb-source-two-scenes-1204/`。
+
 ## 算法和开关
 
 | algorithm | 数据 |
@@ -57,17 +59,21 @@ CPU准备：`python -I build/global-bdf-fullscene-viewer-1203/prepare.py --viewe
 | `sdf` | GPU SAT体素化、JFA+1、R8三维纹理、硬件三线性插值 |
 | `sdf-enhanced` | 同一距离场，`omega`控制超松弛和回退 |
 | `dda` | 占用bitset，保留原增量DDA |
-| `hdda` | 二倍OR层级，最高64格 |
-| `hdda-packed` | 默认Godot debug固定提交10位定点8/4/1步进，RG32Uint叶块＋R8Uint区域纹理；`packedFullLevels=true`显式切回旧浮点完整层级，并非Godot模式 |
+| `gvdb-hdda` | GVDB Prepare/Next/Step 与父栈参考适配；二倍OR层级，最高64格 |
+| `godot-hdda` | 默认Godot debug固定提交10位定点8/4/1步进，RG32Uint叶块＋R8Uint区域纹理；`packedFullLevels=true`显式切回旧浮点完整层级，并非Godot模式 |
 | `hdda-packed-legacy` | 保留原浮点64/8/4/1基线；`packedFullLevels=true`为原完整二进制层级 |
 | `fast-hdda` | 保留旧版：同一块打包数据，1/4/8/64统一分层步进；整数节点跨越代替浮点退出时间判断 |
-| `fast-hdda-vvgi` | 参考用户提供的VVGI源码适配：1/4/16/64、占用地址缓存、下降不重建位置；复用packed布局，保留无epsilon的整数边界规则，不是源tMax/epsilon流程的逐字复刻 |
+| `fast-hdda-vvgi` | ID17：参考VVGI绝对出口t、float父栈、epsilon、h/8位置/输出偏移、方向minabs1e-5；独立每级4³ uint2 mask池，1/4/16/64。单volume适配，非完整clipmap/距离预算系统；参考偏移可漏格 |
 | `roma-snap` / `roma-nosnap` | 全场景多方向位图，开启/关闭方向吸附 |
 | `hwrt` | Falcor场景AS上的硬件inline RayQuery，三角形强制不透明 |
 | `amd-brixelizer-native` | 官方SDK建场、更新及原样FfxBrixelizerTraverseRaw；诊断/oracle另行选择，不改变正式baseline |
 | `gvdb-source` | 独立GVDB源码适配，见上方正确性边界 |
 | `dda-absolute` | 不累加边界时间的DDA正确性控制组 |
 | `aabb-roma-brick-snap16` | 独立直接几何建场、单体积16/4/1 AABB、brick-local 16向7³占用，R8Uint 8×8 tile；混合Snap近似 |
+
+界面名称为 **GVDB HDDA** / **Godot HDDA**，脚本规范名为 `gvdb-hdda` / `godot-hdda`；旧 `hdda` / `hdda-packed` 输入仍兼容，读取属性返回规范名。`gvdb-source` 是另一条独立源码适配路径，未改名。历史报告与原始数据保留当时名称。
+
+广场0.2米耗时与编译循环诊断见[调查报告](../../实验报告/1204.GVDB_HDDA广场耗时调查.md)；诊断变体未替换生产内核。
 
 属性包括`enabled`、`algorithm`、`cellSize`、`paddingCells`、`omega`、`packedFullLevels`、`romaAngular`（4/8，即16/64方向）、`romaResolution`（0保持格子大小）、`anyHit`（ROMA）、`synchronousTiming`和`memoryLimitMiB`。
 
@@ -128,9 +134,44 @@ native 参数：`cellSize=.2` 对应最细 brick 世界尺寸1.4（8样本覆盖
 
 `analyze_brick_roma.py` 仅供1126原始归档的离线分析，会读取其中历史旧模式JSON，不是当前结果分析器；不要向该固定目录加入新结果，也不要用它归纳当前模式集合。旧报告、原始数据均保留。1126历史测量采用独立进程、seed20261126随机模式顺序（非逐帧交替）、普通20/native120预热后100样本；这不是本次清理后的重新验证。
 
-## VVGI参考FastHDDA对照（1127）
+## Godot HDDA两场景复测（1204）
 
-保留旧`fast-hdda`；新增`fast-hdda-vvgi`，不覆盖旧实现和归档。参考源为用户提供的`VVGITrace.fxh::VVGI_TraceHDDANewMethod`，来源身份未独立验证；这是精确边界适配，不是原VVGI完整布局/clipmap/tMax/epsilon实现。仅旧模式与新版稳态查询同轮比较，不能据此代表原VVGI性能。
+默认`hdda-packed`显式设置`packedFullLevels=false`，保持原固定提交的10位定点8/4/1内核，无算法修改。新物理runtime复用已核验的冻结二进制/源码，重新通过4组8320条合成GPU语义QA；随后仅在广场和静态Sponza尺度256盒（3072三角）上测0.2/0.4/0.8/1.6米，24独立进程、五方法同场随机交替20预热/100样本，同时输出HWRT与绝对DDA控制。结果/原始样本见[两场景报告](../../实验报告/1204.GodotHDDA广场与256立方体对比.md)与`build/godot-two-scenes-1204/`。没有复用旧耗时拼表；进程监控只排查Mogwai，并非全部GPU负载。
+
+Godot默认路径保留方向量化，输出深度为所选体素近面在原射线上的投影，不能视为原函数的精确交点。该实验不覆盖HQ16位、多级联/环绕更新、原生Godot GI或独立体素盒oracle；不能把与DDA/HWRT差异全部归因于同一类误差。
+
+## VVGI参考FastHDDA同步（1204，合成GPU语义通过，三场景性能/误差已归档）
+
+广场0.2m专项定位见[瓶颈分析](../../实验报告/1204.FastHDDA广场0.2m瓶颈分析.md)：独立候选显式限制父层最多4次回退，7.177→1.075ms，三进程完整输出及1609条语义QA与原版一致；生产内核未替换。它保留既有几何近似，非严格几何正确性通过。
+
+保留旧ID5 `fast-hdda`和全部历史数据。ID17改为更忠实的`VVGITrace.fxh::VVGI_TraceHDDANewMethod`及`TraceLayer`单volume适配。参考文件SHA256为`a893e4182631c88c3ff470b3d04c4189fb7a304fe269f2b12bda9e64d217b115`；不复制发布完整外部源。旧ID17源码本地快照`build/fast-hdda-vvgi-sync-1204/FastHDDA_VVGI.before.slang`，SHA256 `9c33cd741d5b7cfcf156a5fa740fbd4c313b1a1ecb4869ccb838bd63af16f69c`。
+
+- 独立`BuildVVGI.cs.slang`从同一SAT occupancy建四层4³ mask，节点edge 1/4/16/64；各层group尺寸ceil(dims/4^(level+1))，每组两个uint，逐层OR，padding为0。地址池各层不重叠，缓存按绝对word地址；不是未知的`VVGI_GetVisVoxelPhysicalIdxSpec`环绕/分配器。
+- full volume/clipmapMin映射`BOX_MIN=LO-h/2`，参考安全边界h/2映射`[LO,BOX_MAX-h/2]`，不是扩大到padding组。保留绝对出口t、float tMax[4]父栈、起止±1e-5、推进+1e-5、下降亦重算h/8位置、输出h/8、顶层(1-epsilon)*end及inclusive `iter<=1024`。result.y为实际循环访问次数（含hit迭代），不等于源iter，更不等于GPU读次数；w=2预算退出，4非法/非finite安全拒绝，16有限段修复无法确认（未决，不能当已证miss）。
+- TraceLayer方向零分量变为负1e-5，非零按符号minabs1e-5，**不重新归一化**。外部tmin定义为沿此修改后的方向平移起点，再恢复返回t；tmax扣掉tmin。P2修复：已发现occupied叶但最终h/8超过tmax时，仅对该叶真实体素AABB与修改后方向做闭区间slab求交，确交返回真实entry（不小于tmin），不相交返回未决16，不能clamp伪造命中。长度≤2e-5（含singleton），或有限段被安全边框/起止epsilon排除而不进循环时，仅常数次查询起点所在叶；occupied且slab确交则hit，否则未决16。不全量换精确DDA，不对普通有限段增加遍历；正常参考控制流/深度与固有bias漏格保留。该外部区间与非finite/地址越界防护是适配契约，不冒充原helper。
+- 消费端共享`ResultStatus.slang`：仅ID17按flags16未决→4非法→2预算优先，显示分别为黄/青/原红，先于热图与深度；其他算法保持既有w&2红色及hit/miss语义。Trace诊断对ID17非正常状态不计WC20/21，WC22仍只计原预算bit，不占用新slot或改变24word ABI；host仍仅允许ID15/16诊断。`python -I scripts/falcor-traversal/test_result_status_contract.py`仅CPU/源码契约回归，不是Slang编译或GPU验证。
+- 未提供物理helper、clipmap更新、world-to-volume变换和`VVGIHDDAMaxIter[layer]`数值，因此没有伪造layer<2距离预算或完整多层系统；只采用参考明确的1024迭代上限。h/8本身可跳格，父栈非单调风险按参考保留；不能称精确DDA、无损替换或已提速。
+
+CPU入口`vvgi_sync_cpu_qa.py`为FP32字面控制流+数学OR helper与独立mask适配差分，另用独立double voxel slab oracle量化近似偏差。CPU-r2共有1590差分例/19787 mask检查零差异；oracle FN82/FP0、双方hit147、最大深差3.093108h；FN分类finiteSegment14（含singleton适配）、仅安全边框52、预算0、无法分离h/8/epsilon/浮点栈16，未将未知项宣称确定h/8根因。不是质量通过。输入与逐ray预期/mask输出保存在report所列fixture目录。
+
+```powershell
+# 只CPU；指定全新输出，拒绝覆盖。外部参考可选，仅用于核对SHA。
+./.venv-sdf/Scripts/python.exe -I scripts/falcor-traversal/vvgi_sync_cpu_qa.py --output build/fast-hdda-vvgi-sync-1204/cpu-new.json
+# 完成独立插件构建与GPU协调后才运行；runner独立cwd、180秒超时、completion gate、逐ray/mask比对。
+./.venv-sdf/Scripts/python.exe -I scripts/falcor-traversal/run_vvgi_sync_qa.py --executable <独立runtime>/Mogwai.exe --cpu-report build/fast-hdda-vvgi-sync-1204/cpu-new.json --output build/fast-hdda-vvgi-sync-1204/gpu-new
+```
+
+P2修复CPU-r3（`build/fast-hdda-vvgi-sync-1204/cpu-r3.json`）新增尾距`.1`、最短epsilon段`1e-7`和零长段；1605差分例/19787 mask检查零差异，oracle FN71/FP0、双方hit173、最大深差3.093108h。有限段仍有FN3（普通流程未发现occupied叶，保持参考近似miss0，非本次尾距修复覆盖）；另有安全边框52与无法分离bias/epsilon16，不能据此宣称质量通过。r2和旧raw不覆盖。`test_vvgi_sync_gate.py`现9项测试（4项输入门+5项有限段分组），通过独立double slab验证修复命中；覆盖occupied内部[0,.1]、[0,1e-7]、singleton、tmin平移、单体素退化安全域、bias选中段外occupied叶不能clamp、起点叶未确认返回16和正常参考深度不变。
+
+CPU-r3的1605例包含5条可调budget=0的控制流退出测试，仅验证CPU inclusive谓词，不等于生产shader固定1024次耗尽已验证；r3 GPU fixtures共1600条，不包含这5条可调预算例。当前尚无shader真实1024耗尽覆盖。QA门拒绝空集、重复目录、非法header/count与任一bin尺寸不符；`test_vvgi_sync_gate.py --cpu-report <report>`提供无GPU负例回归及正常fixture尺寸检查。运行时/插件指纹及debug日志干净状态尚未自动验收，`--enable-debug-layer`本身不代表无错误。
+
+后续在用户授权的GPU阶段，使用冻结源码及独立物理runtime完成9组1609条GPU语义QA，含额外4条未决16与1条真实1024预算耗尽（1025访问）；mask/state/visits全匹配CPU，最大深差1.91e-6。具体构建/运行指纹与4561项模板runtime输入核验在`build/vvgi-gpu-compare-1204/`，不依赖通用runner自动验收这些指纹。该QA仍以CPU模型为预期，不是原VVGI系统或精确体素求交验证。
+
+随后完成Sponza六档（.05/.1/.2/.4/.8/1.6米）、广场和静态Sponza尺度256盒各四档（.2/.4/.8/1.6米）的42进程配对实验。每次20轮预热、100轮随机交替四方法，1080p主射线、trace-only；同时保留不透明双面HWRT和绝对时间DDA控制。正式结果仅用`runs-exclusive/`，排除已知Eight Boxes查看器并发旧批次；其他GPU应用未全面监测。完整耗时及逐算法FN/FP/深度分布见[1204实验报告](../../实验报告/1204.FastHDDA_VVGI_GPU验证与速度误差对比.md)，不得外推GI或把近似差异当提速。状态可视化非零颜色分支仍未由本轮关闭可视化的性能实验覆盖。旧`fast_hdda_vvgi_qa.py`要求与精确DDA深度相同，不适用当前参考偏移。
+
+### 1127旧ID17历史命令（非当前验证入口）
+
+以下命令仅记录旧精确边界适配，不代表当前ID17；会写旧目录，不应重新执行。
 
 ```powershell
 ./.venv-sdf/Scripts/python.exe -I scripts/falcor-traversal/build_plugin.py --reference-root C:/workspace/1116GitFalcor/Falcor --output C:/workspace/1124RayTracing/build/falcor-traversal/fast-hdda-vvgi-1127

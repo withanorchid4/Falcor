@@ -2,12 +2,12 @@ add_plugin(RayTraversalExperiment)
 target_sources(RayTraversalExperiment PRIVATE
     RayTraversalExperiment.cpp RayTraversalExperiment.h RomaDirections.h
     GlobalBDF.h GlobalBDF.slang ExportGlobalGeometry.cs.slang BunnyDiagnostic.cs.slang
-    Common.slang Build.cs.slang BuildROMA.cs.slang Trace.cs.slang Visualize.cs.slang
+    Common.slang Build.cs.slang BuildROMA.cs.slang Trace.cs.slang Visualize.cs.slang ResultStatus.slang
     BuildBrickRomaHierarchy.cs.slang LICENSE-AMD.txt
     BrickRoma.slang BuildBrickRoma.cs.slang Workload.slang WorkloadRays.cs.slang SecondaryFixture.cs.slang
     SDF.slang DDA.slang HDDA.slang PackedHDDA.slang PackedHDDA_Legacy.slang BuildGodot.cs.slang GodotHDDAQA.cs.slang LICENSE-GODOT.txt
     GVDBHDDAQA.cs.slang GVDBSource.slang BuildGVDBSource.cs.slang GVDBSourceQA.cs.slang LICENSE-GVDB.txt
-    FastHDDA.slang FastHDDA_VVGI.slang ROMA.slang
+    FastHDDA.slang FastHDDA_VVGI.slang BuildVVGI.cs.slang VVGIHDDAQA.cs.slang ROMA.slang
 )
 set(FALCOR_NATIVE_BRIXELIZER_SDK "" CACHE PATH "FidelityFX SDK v1.1.4 root (optional native DX12 Brixelizer)")
 if(FALCOR_NATIVE_BRIXELIZER_SDK AND WIN32)

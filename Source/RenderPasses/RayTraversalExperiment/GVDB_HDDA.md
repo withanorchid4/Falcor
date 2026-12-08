@@ -1,5 +1,8 @@
 # GVDB HDDA port
 
+Current mode name: `gvdb-hdda` (UI: `GVDB HDDA`); `hdda` remains an input alias.
+The separate `gvdb-source` mode uses a different 8³ topology adapter.
+
 Upstream: NVIDIA/gvdb-voxels commit `8fa911ffbfd22c088cd5f003742b209bec83fb0c`.
 Sources: `source/gvdb_library/kernels/cuda_gvdb_dda.cuh` (HDDAState) and
 `cuda_gvdb_raycast.cuh` (rayCast and raySurfaceVoxelBrick). Apache-2.0;

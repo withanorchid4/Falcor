@@ -1,0 +1,1210 @@
+{
+  "date": "2026-12-04",
+  "scene": "EmeraldSquare.pyscene",
+  "cell_m": 0.2,
+  "resolution": [
+    1920,
+    1080
+  ],
+  "gpu": "RTX 5070",
+  "scope": "D3D12 primary rays, trace only; diagnostic variants are not production optimizations",
+  "variants": {
+    "axis-unroll": {
+      "repeat": 0,
+      "timing_ms": {
+        "dda": {
+          "median": 1.828096,
+          "p05": 1.7168767999999999,
+          "p95": 1.852992,
+          "samples": 100
+        },
+        "gvdb-hdda": {
+          "median": 15.276288,
+          "p05": 15.110604799999999,
+          "p95": 15.466777599999999,
+          "samples": 100
+        },
+        "godot-hdda": {
+          "median": 0.9703679999999999,
+          "p05": 0.9558784,
+          "p95": 0.9818112,
+          "samples": 100
+        }
+      },
+      "output_vs_baseline": {
+        "exact": false,
+        "different_components": [
+          592,
+          1388216,
+          1,
+          0
+        ],
+        "hit_disagreements": 1,
+        "common_hit_depth_max_m": 97.76240158081055,
+        "common_hit_depth_over_cell": 21,
+        "mean_visits": 52.37629099151235
+      },
+      "repeats": [
+        {
+          "repeat": 0,
+          "timing_ms": {
+            "dda": {
+              "median": 1.828096,
+              "p05": 1.7168767999999999,
+              "p95": 1.852992,
+              "samples": 100
+            },
+            "gvdb-hdda": {
+              "median": 15.276288,
+              "p05": 15.110604799999999,
+              "p95": 15.466777599999999,
+              "samples": 100
+            },
+            "godot-hdda": {
+              "median": 0.9703679999999999,
+              "p05": 0.9558784,
+              "p95": 0.9818112,
+              "samples": 100
+            }
+          },
+          "output_vs_baseline": {
+            "exact": false,
+            "different_components": [
+              592,
+              1388216,
+              1,
+              0
+            ],
+            "hit_disagreements": 1,
+            "common_hit_depth_max_m": 97.76240158081055,
+            "common_hit_depth_over_cell": 21,
+            "mean_visits": 52.37629099151235
+          }
+        }
+      ],
+      "median_of_process_medians_ms": {
+        "dda": 1.828096,
+        "gvdb-hdda": 15.276288,
+        "godot-hdda": 0.9703679999999999
+      }
+    },
+    "baseline": {
+      "repeat": 0,
+      "timing_ms": {
+        "dda": {
+          "median": 1.8292479999999998,
+          "p05": 1.7276288,
+          "p95": 1.8570752,
+          "samples": 100
+        },
+        "gvdb-hdda": {
+          "median": 29.940863999999998,
+          "p05": 29.816140799999996,
+          "p95": 30.1862656,
+          "samples": 100
+        },
+        "godot-hdda": {
+          "median": 0.967808,
+          "p05": 0.9426687999999999,
+          "p95": 0.9789568,
+          "samples": 100
+        }
+      },
+      "output_vs_baseline": {
+        "exact": true,
+        "different_components": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "hit_disagreements": 0,
+        "common_hit_depth_max_m": 0.0,
+        "common_hit_depth_over_cell": 0,
+        "mean_visits": 54.49401957947531
+      },
+      "repeats": [
+        {
+          "repeat": 0,
+          "timing_ms": {
+            "dda": {
+              "median": 1.8292479999999998,
+              "p05": 1.7276288,
+              "p95": 1.8570752,
+              "samples": 100
+            },
+            "gvdb-hdda": {
+              "median": 29.940863999999998,
+              "p05": 29.816140799999996,
+              "p95": 30.1862656,
+              "samples": 100
+            },
+            "godot-hdda": {
+              "median": 0.967808,
+              "p05": 0.9426687999999999,
+              "p95": 0.9789568,
+              "samples": 100
+            }
+          },
+          "output_vs_baseline": {
+            "exact": true,
+            "different_components": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "hit_disagreements": 0,
+            "common_hit_depth_max_m": 0.0,
+            "common_hit_depth_over_cell": 0,
+            "mean_visits": 54.49401957947531
+          }
+        },
+        {
+          "repeat": 1,
+          "timing_ms": {
+            "dda": {
+              "median": 1.8359039999999998,
+              "p05": 1.727744,
+              "p95": 1.862144,
+              "samples": 100
+            },
+            "gvdb-hdda": {
+              "median": 30.205568,
+              "p05": 29.9271936,
+              "p95": 30.280896,
+              "samples": 100
+            },
+            "godot-hdda": {
+              "median": 0.975104,
+              "p05": 0.956352,
+              "p95": 0.9830911999999999,
+              "samples": 100
+            }
+          },
+          "output_vs_baseline": {
+            "exact": true,
+            "different_components": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "hit_disagreements": 0,
+            "common_hit_depth_max_m": 0.0,
+            "common_hit_depth_over_cell": 0,
+            "mean_visits": 54.49401957947531
+          }
+        },
+        {
+          "repeat": 2,
+          "timing_ms": {
+            "dda": {
+              "median": 1.8297599999999998,
+              "p05": 1.7180928,
+              "p95": 1.8585728,
+              "samples": 100
+            },
+            "gvdb-hdda": {
+              "median": 30.173823999999996,
+              "p05": 29.9072896,
+              "p95": 30.2727424,
+              "samples": 100
+            },
+            "godot-hdda": {
+              "median": 0.972416,
+              "p05": 0.9535231999999999,
+              "p95": 0.9835775999999999,
+              "samples": 100
+            }
+          },
+          "output_vs_baseline": {
+            "exact": true,
+            "different_components": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "hit_disagreements": 0,
+            "common_hit_depth_max_m": 0.0,
+            "common_hit_depth_over_cell": 0,
+            "mean_visits": 54.49401957947531
+          }
+        }
+      ],
+      "median_of_process_medians_ms": {
+        "dda": 1.8297599999999998,
+        "gvdb-hdda": 30.173823999999996,
+        "godot-hdda": 0.972416
+      }
+    },
+    "constant-levels": {
+      "repeat": 0,
+      "timing_ms": {
+        "dda": {
+          "median": 1.831168,
+          "p05": 1.6879487999999998,
+          "p95": 1.860352,
+          "samples": 100
+        },
+        "gvdb-hdda": {
+          "median": 28.86528,
+          "p05": 28.572633599999996,
+          "p95": 28.9674496,
+          "samples": 100
+        },
+        "godot-hdda": {
+          "median": 0.975744,
+          "p05": 0.9571711999999999,
+          "p95": 0.9838207999999999,
+          "samples": 100
+        }
+      },
+      "output_vs_baseline": {
+        "exact": true,
+        "different_components": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "hit_disagreements": 0,
+        "common_hit_depth_max_m": 0.0,
+        "common_hit_depth_over_cell": 0,
+        "mean_visits": 54.49401957947531
+      },
+      "repeats": [
+        {
+          "repeat": 0,
+          "timing_ms": {
+            "dda": {
+              "median": 1.831168,
+              "p05": 1.6879487999999998,
+              "p95": 1.860352,
+              "samples": 100
+            },
+            "gvdb-hdda": {
+              "median": 28.86528,
+              "p05": 28.572633599999996,
+              "p95": 28.9674496,
+              "samples": 100
+            },
+            "godot-hdda": {
+              "median": 0.975744,
+              "p05": 0.9571711999999999,
+              "p95": 0.9838207999999999,
+              "samples": 100
+            }
+          },
+          "output_vs_baseline": {
+            "exact": true,
+            "different_components": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "hit_disagreements": 0,
+            "common_hit_depth_max_m": 0.0,
+            "common_hit_depth_over_cell": 0,
+            "mean_visits": 54.49401957947531
+          }
+        }
+      ],
+      "median_of_process_medians_ms": {
+        "dda": 1.831168,
+        "gvdb-hdda": 28.86528,
+        "godot-hdda": 0.975744
+      }
+    },
+    "metadata-switch": {
+      "repeat": 0,
+      "timing_ms": {
+        "dda": {
+          "median": 1.828736,
+          "p05": 1.7054719999999999,
+          "p95": 1.8589056,
+          "samples": 100
+        },
+        "gvdb-hdda": {
+          "median": 33.24364799999999,
+          "p05": 33.1136896,
+          "p95": 33.5477248,
+          "samples": 100
+        },
+        "godot-hdda": {
+          "median": 0.971008,
+          "p05": 0.9522048,
+          "p95": 0.9828096,
+          "samples": 100
+        }
+      },
+      "output_vs_baseline": {
+        "exact": true,
+        "different_components": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "hit_disagreements": 0,
+        "common_hit_depth_max_m": 0.0,
+        "common_hit_depth_over_cell": 0,
+        "mean_visits": 54.49401957947531
+      },
+      "repeats": [
+        {
+          "repeat": 0,
+          "timing_ms": {
+            "dda": {
+              "median": 1.828736,
+              "p05": 1.7054719999999999,
+              "p95": 1.8589056,
+              "samples": 100
+            },
+            "gvdb-hdda": {
+              "median": 33.24364799999999,
+              "p05": 33.1136896,
+              "p95": 33.5477248,
+              "samples": 100
+            },
+            "godot-hdda": {
+              "median": 0.971008,
+              "p05": 0.9522048,
+              "p95": 0.9828096,
+              "samples": 100
+            }
+          },
+          "output_vs_baseline": {
+            "exact": true,
+            "different_components": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "hit_disagreements": 0,
+            "common_hit_depth_max_m": 0.0,
+            "common_hit_depth_over_cell": 0,
+            "mean_visits": 54.49401957947531
+          }
+        }
+      ],
+      "median_of_process_medians_ms": {
+        "dda": 1.828736,
+        "gvdb-hdda": 33.24364799999999,
+        "godot-hdda": 0.971008
+      }
+    },
+    "prepare-unroll": {
+      "repeat": 0,
+      "timing_ms": {
+        "dda": {
+          "median": 1.829888,
+          "p05": 1.7309695999999999,
+          "p95": 1.8558591999999998,
+          "samples": 100
+        },
+        "gvdb-hdda": {
+          "median": 15.318655999999999,
+          "p05": 15.1464448,
+          "p95": 15.477414399999999,
+          "samples": 100
+        },
+        "godot-hdda": {
+          "median": 0.9738239999999999,
+          "p05": 0.9446271999999999,
+          "p95": 0.9838079999999999,
+          "samples": 100
+        }
+      },
+      "output_vs_baseline": {
+        "exact": false,
+        "different_components": [
+          587,
+          1388218,
+          1,
+          0
+        ],
+        "hit_disagreements": 1,
+        "common_hit_depth_max_m": 97.76240158081055,
+        "common_hit_depth_over_cell": 21,
+        "mean_visits": 52.37628761574074
+      },
+      "repeats": [
+        {
+          "repeat": 0,
+          "timing_ms": {
+            "dda": {
+              "median": 1.829888,
+              "p05": 1.7309695999999999,
+              "p95": 1.8558591999999998,
+              "samples": 100
+            },
+            "gvdb-hdda": {
+              "median": 15.318655999999999,
+              "p05": 15.1464448,
+              "p95": 15.477414399999999,
+              "samples": 100
+            },
+            "godot-hdda": {
+              "median": 0.9738239999999999,
+              "p05": 0.9446271999999999,
+              "p95": 0.9838079999999999,
+              "samples": 100
+            }
+          },
+          "output_vs_baseline": {
+            "exact": false,
+            "different_components": [
+              587,
+              1388218,
+              1,
+              0
+            ],
+            "hit_disagreements": 1,
+            "common_hit_depth_max_m": 97.76240158081055,
+            "common_hit_depth_over_cell": 21,
+            "mean_visits": 52.37628761574074
+          }
+        }
+      ],
+      "median_of_process_medians_ms": {
+        "dda": 1.829888,
+        "gvdb-hdda": 15.318655999999999,
+        "godot-hdda": 0.9738239999999999
+      }
+    },
+    "reciprocal": {
+      "repeat": 0,
+      "timing_ms": {
+        "dda": {
+          "median": 1.832192,
+          "p05": 1.7709184,
+          "p95": 1.8561535999999998,
+          "samples": 100
+        },
+        "gvdb-hdda": {
+          "median": 29.95264,
+          "p05": 29.6338048,
+          "p95": 30.072665599999997,
+          "samples": 100
+        },
+        "godot-hdda": {
+          "median": 0.973824,
+          "p05": 0.9532288,
+          "p95": 0.982528,
+          "samples": 100
+        }
+      },
+      "output_vs_baseline": {
+        "exact": true,
+        "different_components": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "hit_disagreements": 0,
+        "common_hit_depth_max_m": 0.0,
+        "common_hit_depth_over_cell": 0,
+        "mean_visits": 54.49401957947531
+      },
+      "repeats": [
+        {
+          "repeat": 0,
+          "timing_ms": {
+            "dda": {
+              "median": 1.832192,
+              "p05": 1.7709184,
+              "p95": 1.8561535999999998,
+              "samples": 100
+            },
+            "gvdb-hdda": {
+              "median": 29.95264,
+              "p05": 29.6338048,
+              "p95": 30.072665599999997,
+              "samples": 100
+            },
+            "godot-hdda": {
+              "median": 0.973824,
+              "p05": 0.9532288,
+              "p95": 0.982528,
+              "samples": 100
+            }
+          },
+          "output_vs_baseline": {
+            "exact": true,
+            "different_components": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "hit_disagreements": 0,
+            "common_hit_depth_max_m": 0.0,
+            "common_hit_depth_over_cell": 0,
+            "mean_visits": 54.49401957947531
+          }
+        }
+      ],
+      "median_of_process_medians_ms": {
+        "dda": 1.832192,
+        "gvdb-hdda": 29.95264,
+        "godot-hdda": 0.973824
+      }
+    },
+    "root-level-1": {
+      "repeat": 0,
+      "timing_ms": {
+        "dda": {
+          "median": 1.857024,
+          "p05": 1.6370304,
+          "p95": 1.8749951999999999,
+          "samples": 100
+        },
+        "gvdb-hdda": {
+          "median": 3.3048319999999998,
+          "p05": 3.1276672,
+          "p95": 3.3538816,
+          "samples": 100
+        },
+        "godot-hdda": {
+          "median": 0.969216,
+          "p05": 0.9569152,
+          "p95": 0.9800063999999999,
+          "samples": 100
+        }
+      },
+      "output_vs_baseline": {
+        "exact": false,
+        "different_components": [
+          62513,
+          2014901,
+          2861,
+          0
+        ],
+        "hit_disagreements": 2861,
+        "common_hit_depth_max_m": 115.47187042236328,
+        "common_hit_depth_over_cell": 17442,
+        "mean_visits": 138.98503761574074
+      },
+      "repeats": [
+        {
+          "repeat": 0,
+          "timing_ms": {
+            "dda": {
+              "median": 1.857024,
+              "p05": 1.6370304,
+              "p95": 1.8749951999999999,
+              "samples": 100
+            },
+            "gvdb-hdda": {
+              "median": 3.3048319999999998,
+              "p05": 3.1276672,
+              "p95": 3.3538816,
+              "samples": 100
+            },
+            "godot-hdda": {
+              "median": 0.969216,
+              "p05": 0.9569152,
+              "p95": 0.9800063999999999,
+              "samples": 100
+            }
+          },
+          "output_vs_baseline": {
+            "exact": false,
+            "different_components": [
+              62513,
+              2014901,
+              2861,
+              0
+            ],
+            "hit_disagreements": 2861,
+            "common_hit_depth_max_m": 115.47187042236328,
+            "common_hit_depth_over_cell": 17442,
+            "mean_visits": 138.98503761574074
+          }
+        }
+      ],
+      "median_of_process_medians_ms": {
+        "dda": 1.857024,
+        "gvdb-hdda": 3.3048319999999998,
+        "godot-hdda": 0.969216
+      }
+    },
+    "root-shift": {
+      "repeat": 0,
+      "timing_ms": {
+        "dda": {
+          "median": 1.833216,
+          "p05": 1.7691776,
+          "p95": 1.8577919999999999,
+          "samples": 100
+        },
+        "gvdb-hdda": {
+          "median": 30.153984,
+          "p05": 29.851763199999997,
+          "p95": 30.229504,
+          "samples": 100
+        },
+        "godot-hdda": {
+          "median": 0.9736959999999999,
+          "p05": 0.9523967999999999,
+          "p95": 0.9799808,
+          "samples": 100
+        }
+      },
+      "output_vs_baseline": {
+        "exact": true,
+        "different_components": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "hit_disagreements": 0,
+        "common_hit_depth_max_m": 0.0,
+        "common_hit_depth_over_cell": 0,
+        "mean_visits": 54.49401957947531
+      },
+      "repeats": [
+        {
+          "repeat": 0,
+          "timing_ms": {
+            "dda": {
+              "median": 1.833216,
+              "p05": 1.7691776,
+              "p95": 1.8577919999999999,
+              "samples": 100
+            },
+            "gvdb-hdda": {
+              "median": 30.153984,
+              "p05": 29.851763199999997,
+              "p95": 30.229504,
+              "samples": 100
+            },
+            "godot-hdda": {
+              "median": 0.9736959999999999,
+              "p05": 0.9523967999999999,
+              "p95": 0.9799808,
+              "samples": 100
+            }
+          },
+          "output_vs_baseline": {
+            "exact": true,
+            "different_components": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "hit_disagreements": 0,
+            "common_hit_depth_max_m": 0.0,
+            "common_hit_depth_over_cell": 0,
+            "mean_visits": 54.49401957947531
+          }
+        }
+      ],
+      "median_of_process_medians_ms": {
+        "dda": 1.833216,
+        "gvdb-hdda": 30.153984,
+        "godot-hdda": 0.9736959999999999
+      }
+    },
+    "slab-unroll": {
+      "repeat": 0,
+      "timing_ms": {
+        "dda": {
+          "median": 1.831424,
+          "p05": 1.7248639999999997,
+          "p95": 1.8566272,
+          "samples": 100
+        },
+        "gvdb-hdda": {
+          "median": 29.800447999999996,
+          "p05": 29.6975232,
+          "p95": 30.0917504,
+          "samples": 100
+        },
+        "godot-hdda": {
+          "median": 0.9688319999999999,
+          "p05": 0.9356671999999999,
+          "p95": 0.9812736,
+          "samples": 100
+        }
+      },
+      "output_vs_baseline": {
+        "exact": true,
+        "different_components": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "hit_disagreements": 0,
+        "common_hit_depth_max_m": 0.0,
+        "common_hit_depth_over_cell": 0,
+        "mean_visits": 54.49401957947531
+      },
+      "repeats": [
+        {
+          "repeat": 0,
+          "timing_ms": {
+            "dda": {
+              "median": 1.831424,
+              "p05": 1.7248639999999997,
+              "p95": 1.8566272,
+              "samples": 100
+            },
+            "gvdb-hdda": {
+              "median": 29.800447999999996,
+              "p05": 29.6975232,
+              "p95": 30.0917504,
+              "samples": 100
+            },
+            "godot-hdda": {
+              "median": 0.9688319999999999,
+              "p05": 0.9356671999999999,
+              "p95": 0.9812736,
+              "samples": 100
+            }
+          },
+          "output_vs_baseline": {
+            "exact": true,
+            "different_components": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "hit_disagreements": 0,
+            "common_hit_depth_max_m": 0.0,
+            "common_hit_depth_over_cell": 0,
+            "mean_visits": 54.49401957947531
+          }
+        }
+      ],
+      "median_of_process_medians_ms": {
+        "dda": 1.831424,
+        "gvdb-hdda": 29.800447999999996,
+        "godot-hdda": 0.9688319999999999
+      }
+    },
+    "stack-and-reciprocal": {
+      "repeat": 0,
+      "timing_ms": {
+        "dda": {
+          "median": 1.826944,
+          "p05": 1.7084287999999999,
+          "p95": 1.8504064,
+          "samples": 100
+        },
+        "gvdb-hdda": {
+          "median": 34.278912,
+          "p05": 34.162124799999994,
+          "p95": 34.486835199999994,
+          "samples": 100
+        },
+        "godot-hdda": {
+          "median": 0.96768,
+          "p05": 0.9369599999999999,
+          "p95": 0.9765119999999999,
+          "samples": 100
+        }
+      },
+      "output_vs_baseline": {
+        "exact": true,
+        "different_components": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "hit_disagreements": 0,
+        "common_hit_depth_max_m": 0.0,
+        "common_hit_depth_over_cell": 0,
+        "mean_visits": 54.49401957947531
+      },
+      "repeats": [
+        {
+          "repeat": 0,
+          "timing_ms": {
+            "dda": {
+              "median": 1.826944,
+              "p05": 1.7084287999999999,
+              "p95": 1.8504064,
+              "samples": 100
+            },
+            "gvdb-hdda": {
+              "median": 34.278912,
+              "p05": 34.162124799999994,
+              "p95": 34.486835199999994,
+              "samples": 100
+            },
+            "godot-hdda": {
+              "median": 0.96768,
+              "p05": 0.9369599999999999,
+              "p95": 0.9765119999999999,
+              "samples": 100
+            }
+          },
+          "output_vs_baseline": {
+            "exact": true,
+            "different_components": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "hit_disagreements": 0,
+            "common_hit_depth_max_m": 0.0,
+            "common_hit_depth_over_cell": 0,
+            "mean_visits": 54.49401957947531
+          }
+        }
+      ],
+      "median_of_process_medians_ms": {
+        "dda": 1.826944,
+        "gvdb-hdda": 34.278912,
+        "godot-hdda": 0.96768
+      }
+    },
+    "stack-registers": {
+      "repeat": 0,
+      "timing_ms": {
+        "dda": {
+          "median": 1.831936,
+          "p05": 1.7254528,
+          "p95": 1.8535552,
+          "samples": 100
+        },
+        "gvdb-hdda": {
+          "median": 32.223104,
+          "p05": 31.8670336,
+          "p95": 32.3956096,
+          "samples": 100
+        },
+        "godot-hdda": {
+          "median": 0.973568,
+          "p05": 0.9576576,
+          "p95": 0.9804927999999999,
+          "samples": 100
+        }
+      },
+      "output_vs_baseline": {
+        "exact": true,
+        "different_components": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "hit_disagreements": 0,
+        "common_hit_depth_max_m": 0.0,
+        "common_hit_depth_over_cell": 0,
+        "mean_visits": 54.49401957947531
+      },
+      "repeats": [
+        {
+          "repeat": 0,
+          "timing_ms": {
+            "dda": {
+              "median": 1.831936,
+              "p05": 1.7254528,
+              "p95": 1.8535552,
+              "samples": 100
+            },
+            "gvdb-hdda": {
+              "median": 32.223104,
+              "p05": 31.8670336,
+              "p95": 32.3956096,
+              "samples": 100
+            },
+            "godot-hdda": {
+              "median": 0.973568,
+              "p05": 0.9576576,
+              "p95": 0.9804927999999999,
+              "samples": 100
+            }
+          },
+          "output_vs_baseline": {
+            "exact": true,
+            "different_components": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "hit_disagreements": 0,
+            "common_hit_depth_max_m": 0.0,
+            "common_hit_depth_over_cell": 0,
+            "mean_visits": 54.49401957947531
+          }
+        }
+      ],
+      "median_of_process_medians_ms": {
+        "dda": 1.831936,
+        "gvdb-hdda": 32.223104,
+        "godot-hdda": 0.973568
+      }
+    }
+  },
+  "counters": {
+    "count-levels": {
+      "geometry_equal": true,
+      "means": [
+        25.770447530864196,
+        20.940942322530866
+      ],
+      "p95": [
+        60.0,
+        55.0
+      ]
+    },
+    "count-loads": {
+      "geometry_equal": true,
+      "means": [
+        50.852509162808644,
+        3.6415104166666667
+      ],
+      "p95": [
+        119.0,
+        11.0
+      ]
+    },
+    "count-prepare": {
+      "geometry_equal": true,
+      "means": [
+        47.68297405478395,
+        2.0719352816358025
+      ],
+      "p95": [
+        116.0,
+        6.0
+      ]
+    },
+    "count-step": {
+      "geometry_equal": true,
+      "means": [
+        53.52243537808642,
+        26.780403645833335
+      ],
+      "p95": [
+        124.0,
+        64.0
+      ]
+    }
+  },
+  "aliases": {
+    "hdda": "gvdb-hdda",
+    "GVDB_HDDA": "gvdb-hdda",
+    "hdda-packed": "godot-hdda",
+    "Godot_HDDA": "godot-hdda"
+  },
+  "files": {
+    "runs\\axis-unroll\\repeat-0\\command.json": "e70c991c909666db17ca028e3bc38ed83b2861440cc0260b95f86fa98ae02b47",
+    "runs\\axis-unroll\\repeat-0\\config.json": "ea08b0d09bd51751ce0b07965e88316c5988634a5ad918035a357a784ebe04dc",
+    "runs\\axis-unroll\\repeat-0\\console.log": "59f5a0124a1fdc49b7760792788fe446cf46203522359dad817e384e305b6e10",
+    "runs\\axis-unroll\\repeat-0\\falcor.log": "f23ddb64f4c184f1eecaf9302e7110c0bc5272261c9f25815fcd6ddb027aeabd",
+    "runs\\axis-unroll\\repeat-0\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\axis-unroll\\repeat-0\\data\\dda.bin": "53af0bad1a8099506052d4dd96762308e51c34763bde4efb17e46e8a40a5e582",
+    "runs\\axis-unroll\\repeat-0\\data\\godot-hdda.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\axis-unroll\\repeat-0\\data\\gvdb-hdda.bin": "f081a905679e2ab5fee6110f3672f26a7a263cad3cb05bbaff5e5f2753baadea",
+    "runs\\axis-unroll\\repeat-0\\data\\results.json": "8134a1410c8ed7ccbd95ca2679d825660c4d369fa0b43e9446c6b04c2a875b7c",
+    "runs\\baseline\\repeat-0\\command.json": "8bee9b54cf36e7c20d2623c70b754e4e2c3c3fcd352af6b0a12029062e12cf94",
+    "runs\\baseline\\repeat-0\\config.json": "ea4a7c8e09dff91963cf9f7fba3aba05c4addeb072dd327b3cc74fdc620fb4df",
+    "runs\\baseline\\repeat-0\\console.log": "65526fc4ed3da70123ceeae4342452b2edbaf25c26cf5494ae966318cf541b3e",
+    "runs\\baseline\\repeat-0\\falcor.log": "28a7668e3991d07a9aed179bd33ffaf4fbaeb2d6ee84de66651ec8640c2a3937",
+    "runs\\baseline\\repeat-0\\data\\alias-Godot_HDDA.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\baseline\\repeat-0\\data\\alias-GVDB_HDDA.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\baseline\\repeat-0\\data\\alias-hdda-packed.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\baseline\\repeat-0\\data\\alias-hdda.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\baseline\\repeat-0\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\baseline\\repeat-0\\data\\dda.bin": "53af0bad1a8099506052d4dd96762308e51c34763bde4efb17e46e8a40a5e582",
+    "runs\\baseline\\repeat-0\\data\\godot-hdda.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\baseline\\repeat-0\\data\\gvdb-hdda.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\baseline\\repeat-0\\data\\results.json": "785cbbebd227374666c03d85d1b9aad7339f71310c63e306b3ba0ae22b42f4e1",
+    "runs\\baseline\\repeat-1\\command.json": "94d6b4c04080165246b204b315434028bdd516608fc330ac5472bc214a4419e1",
+    "runs\\baseline\\repeat-1\\config.json": "beed9ee44339036b7ac67683ed4c66b5c1a6bc9db6a52598fd12f81a86417375",
+    "runs\\baseline\\repeat-1\\console.log": "4819d2ddec89e6116e9667223d9f52a45cecb31c01bff8dfecd0f1b0adcf77be",
+    "runs\\baseline\\repeat-1\\falcor.log": "1f379b549a211e1d873171d43e3b44804ed8c105c2f065ad2aef2e84ff7d907d",
+    "runs\\baseline\\repeat-1\\data\\alias-Godot_HDDA.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\baseline\\repeat-1\\data\\alias-GVDB_HDDA.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\baseline\\repeat-1\\data\\alias-hdda-packed.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\baseline\\repeat-1\\data\\alias-hdda.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\baseline\\repeat-1\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\baseline\\repeat-1\\data\\dda.bin": "53af0bad1a8099506052d4dd96762308e51c34763bde4efb17e46e8a40a5e582",
+    "runs\\baseline\\repeat-1\\data\\godot-hdda.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\baseline\\repeat-1\\data\\gvdb-hdda.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\baseline\\repeat-1\\data\\results.json": "9ce9cba52731e822219c41737e51e674f656fb35592e093be92d34493c2d724f",
+    "runs\\baseline\\repeat-2\\command.json": "ad214586882001595e6ee5f8e7f2b1ec6cdffe6c73915bcf368a8d041c879346",
+    "runs\\baseline\\repeat-2\\config.json": "59d59552d8d2e630178057c2a9675d6b029d597bd1eba73903efef88eb3dd712",
+    "runs\\baseline\\repeat-2\\console.log": "b5360f14afa373c25ed34c8e41ce91d203a65d61e29fee878b30f67ba0960d98",
+    "runs\\baseline\\repeat-2\\falcor.log": "f38909c8a03c73e9e617c915747ee4b9c9238ae126d113c96ebc63ef4d8176da",
+    "runs\\baseline\\repeat-2\\data\\alias-Godot_HDDA.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\baseline\\repeat-2\\data\\alias-GVDB_HDDA.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\baseline\\repeat-2\\data\\alias-hdda-packed.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\baseline\\repeat-2\\data\\alias-hdda.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\baseline\\repeat-2\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\baseline\\repeat-2\\data\\dda.bin": "53af0bad1a8099506052d4dd96762308e51c34763bde4efb17e46e8a40a5e582",
+    "runs\\baseline\\repeat-2\\data\\godot-hdda.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\baseline\\repeat-2\\data\\gvdb-hdda.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\baseline\\repeat-2\\data\\results.json": "ab70c5949961ace7fd386fb5f1e786d2829c176e4423de67171776158835ab8f",
+    "runs\\constant-levels\\repeat-0\\command.json": "b4abb9677f6dff115d9c67c4432d9db4f2589bc6b9e0fd115df4d653edd56ce7",
+    "runs\\constant-levels\\repeat-0\\config.json": "6c7d6e370d56c396b034c6781fa4ae0cd6180f48100b39f4adfeea84684fb91d",
+    "runs\\constant-levels\\repeat-0\\console.log": "7c77f24bdb5949448057831b5618188c89882b085f73a5985a863029b30c7fc6",
+    "runs\\constant-levels\\repeat-0\\falcor.log": "8b93012a08cd999c8452989488a2d6b8157cfb9e44bf3f23551999fcf80d8952",
+    "runs\\constant-levels\\repeat-0\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\constant-levels\\repeat-0\\data\\dda.bin": "53af0bad1a8099506052d4dd96762308e51c34763bde4efb17e46e8a40a5e582",
+    "runs\\constant-levels\\repeat-0\\data\\godot-hdda.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\constant-levels\\repeat-0\\data\\gvdb-hdda.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\constant-levels\\repeat-0\\data\\results.json": "2168efcb77a5a6becf68233ab125ffada9e9b1516b3e4a93562bcd5d01023943",
+    "runs\\count-levels\\repeat-0\\command.json": "dab7f783ef3518001fe47c77a98fad6f78fa603c1b5829b0af2d84d7fef369e4",
+    "runs\\count-levels\\repeat-0\\config.json": "88842b67595b762face1aec6791270132104aab0fbf6526ddfff9437c8e92eac",
+    "runs\\count-levels\\repeat-0\\console.log": "aa32ab89c845df0501408c48dcb79fa404bd3521b68a437bfa52a8bf687c8b05",
+    "runs\\count-levels\\repeat-0\\falcor.log": "76532e7116ece11885769058d55dfcc7550f30da6524b87e4baa00d57b988772",
+    "runs\\count-levels\\repeat-0\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\count-levels\\repeat-0\\data\\gvdb-hdda.bin": "8e3c851cf9c8cbc9eb112b81baaff805e97988f9008856cb7d21b7cf1734bca2",
+    "runs\\count-levels\\repeat-0\\data\\results.json": "ee65479cc011131e42fec75d31d867abb28576c79905031a1a0ee80fc495b0ae",
+    "runs\\count-loads\\repeat-0\\command.json": "5f30945bf35bdcef69c2acf8258d323112d64a14d318c687e588ddb7f6b6b4c4",
+    "runs\\count-loads\\repeat-0\\config.json": "15d143510a6be57d7b749147b913bf98fd53cdfa8ecb34e5eda7d31c1a203a55",
+    "runs\\count-loads\\repeat-0\\console.log": "1e3f427bd0da82c724d34b5f902c3a6f88f26150ca915923ed7ff68d672b27f2",
+    "runs\\count-loads\\repeat-0\\falcor.log": "48a64d189e232c832408ebf0776904ae15f31248725a768ef259ce9c13b8b02b",
+    "runs\\count-loads\\repeat-0\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\count-loads\\repeat-0\\data\\gvdb-hdda.bin": "26c9884d52a4008d050e8623728e47998629f948ab533e8987784941aaccc17e",
+    "runs\\count-loads\\repeat-0\\data\\results.json": "b6f9c315be244b1814bb87b61141a3160e460d29fef1876d57afdb8580713e71",
+    "runs\\count-prepare\\repeat-0\\command.json": "a337339d7b2627f1f0758931f4fee90c6e7d23138bf0880a39bbd7ed159b0124",
+    "runs\\count-prepare\\repeat-0\\config.json": "51cff19c41be93e07e0df3cd11dc820d7e1f44e74c6506509f6a864053ab56f4",
+    "runs\\count-prepare\\repeat-0\\console.log": "719a9d1104701c6b8a6281ff649daa2acd8ae9f8946ed3b656f77ce157264d09",
+    "runs\\count-prepare\\repeat-0\\falcor.log": "990c341da30e42a848879fb8aff60037768e611715b15ca481f29ddb7ac71f55",
+    "runs\\count-prepare\\repeat-0\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\count-prepare\\repeat-0\\data\\gvdb-hdda.bin": "55566af381de9ee81c0493ba105127afdfa64c1f5664b0ed1ff4677e2a7eec48",
+    "runs\\count-prepare\\repeat-0\\data\\results.json": "8791e4d35f74d4a72235b43e0561a1e58ce99ea55701a0fbe78250010cb66c57",
+    "runs\\count-step\\repeat-0\\command.json": "57a01269fb1aeb9d68a78f9f3f67ceee0480aea8625e544684e64583630042c5",
+    "runs\\count-step\\repeat-0\\config.json": "84eb737af92c861b87dedd6051100a922cf6cd0269616f44ceb70fdf641020c0",
+    "runs\\count-step\\repeat-0\\console.log": "26106b809c67f36c73f5ce4e5e203ab2b2b936b51afc8e3b70d724b515a25a8e",
+    "runs\\count-step\\repeat-0\\falcor.log": "af269aec1c266078830f15e2c365271ea43f7f65379d7b9f05e28d5c9f8ef2c1",
+    "runs\\count-step\\repeat-0\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\count-step\\repeat-0\\data\\gvdb-hdda.bin": "245045d164ad48d0d0aea3f692180c9d1068bdcb656f3795d3d2b377a26646bd",
+    "runs\\count-step\\repeat-0\\data\\results.json": "438bf0da809605137a13f9427c8fe0388627f63cbfd4b0756ad1852776d9e531",
+    "runs\\metadata-switch\\repeat-0\\command.json": "68c1b251d4c7ed75a7a6e19fb93024c9e7c9207b281f3cd428ce085ebedb85d5",
+    "runs\\metadata-switch\\repeat-0\\config.json": "62287da1d5b9741fa9e8e2a258b1456f558ec0f4c2c922a50504c029d537e0ae",
+    "runs\\metadata-switch\\repeat-0\\console.log": "e092d8ce6205c795f78276e432808ce93b6f83028407ab0a3bb5408df30ac5e4",
+    "runs\\metadata-switch\\repeat-0\\falcor.log": "927a021dff0665e20eeccfac42db07303d607bed7026474b607f00be19e8a842",
+    "runs\\metadata-switch\\repeat-0\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\metadata-switch\\repeat-0\\data\\dda.bin": "53af0bad1a8099506052d4dd96762308e51c34763bde4efb17e46e8a40a5e582",
+    "runs\\metadata-switch\\repeat-0\\data\\godot-hdda.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\metadata-switch\\repeat-0\\data\\gvdb-hdda.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\metadata-switch\\repeat-0\\data\\results.json": "7e934adf781cf55a32236736299251be99979f469520512192e0e3f822603a1c",
+    "runs\\prepare-unroll\\repeat-0\\command.json": "7620007061e029732fe6ef0a5b3a785c8976460cede0b3ba02f9cb033762dcef",
+    "runs\\prepare-unroll\\repeat-0\\config.json": "57744a9351af212eb4edae911c13170aa2e89c9ef3081d3e64513962523bc3a7",
+    "runs\\prepare-unroll\\repeat-0\\console.log": "7a6a5ebe4c5fd917d2b11ac7898f2d28f5f7e41686f439cc758ead643bac1855",
+    "runs\\prepare-unroll\\repeat-0\\falcor.log": "62ac5f8cc92b3323538beaddb0fbaf7508ed67e60b2c1c02d122d92e828d0c64",
+    "runs\\prepare-unroll\\repeat-0\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\prepare-unroll\\repeat-0\\data\\dda.bin": "53af0bad1a8099506052d4dd96762308e51c34763bde4efb17e46e8a40a5e582",
+    "runs\\prepare-unroll\\repeat-0\\data\\godot-hdda.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\prepare-unroll\\repeat-0\\data\\gvdb-hdda.bin": "dbfb4f5aced6ea5d4bf3f1a9e438ce80da240953a8de2e0dba187a69878b327c",
+    "runs\\prepare-unroll\\repeat-0\\data\\results.json": "9524b0fbfb115c9b1abe7e988e4db6b64b5e6d6fe7a195eea96c047039c28eec",
+    "runs\\reciprocal\\repeat-0\\command.json": "8094f24e4c5ce4343e509f79c8a167c0136ed2835904ed2987f003fd81da2af1",
+    "runs\\reciprocal\\repeat-0\\config.json": "7d01bccd2acc2e945ab947db7d5f356ef9e3a84b48f1a5670a761cbc51e91874",
+    "runs\\reciprocal\\repeat-0\\console.log": "af0ec09c4b0734f9e987e3a3508214a7db7cba3aee5a58d6a73395de73d0250c",
+    "runs\\reciprocal\\repeat-0\\falcor.log": "57e576e64d15c444802f4ae3d8ec02a375db0dda15d846fef908139ff5d45df6",
+    "runs\\reciprocal\\repeat-0\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\reciprocal\\repeat-0\\data\\dda.bin": "53af0bad1a8099506052d4dd96762308e51c34763bde4efb17e46e8a40a5e582",
+    "runs\\reciprocal\\repeat-0\\data\\godot-hdda.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\reciprocal\\repeat-0\\data\\gvdb-hdda.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\reciprocal\\repeat-0\\data\\results.json": "808b1ea66f5b95a4cfd1f989b72e322d31e6350af68f93a7814fdb154c53d88a",
+    "runs\\root-level-1\\repeat-0\\command.json": "95bd69d593b7ac6d2442519b6206b505bbbcca70c148bb2c7306e18fe9cdfc20",
+    "runs\\root-level-1\\repeat-0\\config.json": "1ea8bfaec168901f669adb51ed369dc32dc86fa4a51918a9751b5a5d3a79fd7b",
+    "runs\\root-level-1\\repeat-0\\console.log": "0f9960220b0f5dcac2daa7725e84bdfdad453d68ade8d5ef296c1438f9d8cecd",
+    "runs\\root-level-1\\repeat-0\\falcor.log": "25bd0580dfee7dcd47e45263517984d89257c1c908391aaf4edf3130586a5abc",
+    "runs\\root-level-1\\repeat-0\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\root-level-1\\repeat-0\\data\\dda.bin": "53af0bad1a8099506052d4dd96762308e51c34763bde4efb17e46e8a40a5e582",
+    "runs\\root-level-1\\repeat-0\\data\\godot-hdda.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\root-level-1\\repeat-0\\data\\gvdb-hdda.bin": "a5c93eb973e680f85842c0fe4d5223e948070c650f87aff5a16735149043048c",
+    "runs\\root-level-1\\repeat-0\\data\\results.json": "6ce0c8ef9030e71d075e96ae88e92a6dd469597d1e6e95879788311f0fc2ce1c",
+    "runs\\root-shift\\repeat-0\\command.json": "8325f87f032c0504922fbe069322fca77920b6310ab46a02e255ccbb35b1d0f2",
+    "runs\\root-shift\\repeat-0\\config.json": "dbd7cc4076ad381ab66cba853b652e8b09ac1ad82e96a2203df56d8a84edd38b",
+    "runs\\root-shift\\repeat-0\\console.log": "8ab07876492b803aece19d5dcc0ca83e656f29d5f7f1cdec3a46bee91182a554",
+    "runs\\root-shift\\repeat-0\\falcor.log": "4fa36375fffd40f68da310ce520671b1f5d5af618e02f2867114365514abd390",
+    "runs\\root-shift\\repeat-0\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\root-shift\\repeat-0\\data\\dda.bin": "53af0bad1a8099506052d4dd96762308e51c34763bde4efb17e46e8a40a5e582",
+    "runs\\root-shift\\repeat-0\\data\\godot-hdda.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\root-shift\\repeat-0\\data\\gvdb-hdda.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\root-shift\\repeat-0\\data\\results.json": "125a74595167e46330b393dd27bfe2eef5d3dae3d5709e161a1c801102a96caa",
+    "runs\\slab-unroll\\repeat-0\\command.json": "63d0c5ce3ed2c3d3c81ce7e53a55b748e93bfa8ef5a13aa347b9e91d7e51364f",
+    "runs\\slab-unroll\\repeat-0\\config.json": "629b21108ca9a4d3ae107bc57fd8495596fba94ca3254e6f967f2986cebda527",
+    "runs\\slab-unroll\\repeat-0\\console.log": "ec627df368ba482ab90bd24285a9d64321d5465d4be9717615380eb00abff80d",
+    "runs\\slab-unroll\\repeat-0\\falcor.log": "829c8162f85b1e007af23d540b9035cf07802926b1e6360fcaea0407c25565a8",
+    "runs\\slab-unroll\\repeat-0\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\slab-unroll\\repeat-0\\data\\dda.bin": "53af0bad1a8099506052d4dd96762308e51c34763bde4efb17e46e8a40a5e582",
+    "runs\\slab-unroll\\repeat-0\\data\\godot-hdda.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\slab-unroll\\repeat-0\\data\\gvdb-hdda.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\slab-unroll\\repeat-0\\data\\results.json": "6563bc8fdac88964838d92bd0bb40152bc29bf04c40e29a989e9c6bc1dcdb4f4",
+    "runs\\stack-and-reciprocal\\repeat-0\\command.json": "1d057435b15c4dce24cd5b3080e21d1576f65848a3b6ee053fdc9bcb3c31a3c9",
+    "runs\\stack-and-reciprocal\\repeat-0\\config.json": "eb24c7f92f51598016da8115324d2c9ead916d5abec9f754249d51e1a77ca074",
+    "runs\\stack-and-reciprocal\\repeat-0\\console.log": "cd5c6018c510e0c5eeec38ee7551388f6e15bc2d4bad6e8a4ee479d92b37de3d",
+    "runs\\stack-and-reciprocal\\repeat-0\\falcor.log": "f14608fe352f18f64e7907c96da7522310ed99273041486e426d89369cef1063",
+    "runs\\stack-and-reciprocal\\repeat-0\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\stack-and-reciprocal\\repeat-0\\data\\dda.bin": "53af0bad1a8099506052d4dd96762308e51c34763bde4efb17e46e8a40a5e582",
+    "runs\\stack-and-reciprocal\\repeat-0\\data\\godot-hdda.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\stack-and-reciprocal\\repeat-0\\data\\gvdb-hdda.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\stack-and-reciprocal\\repeat-0\\data\\results.json": "d928423c1e7cde5cb00aaa0c854a7e3d96dbb41b9a855de33dd25fec804f4381",
+    "runs\\stack-registers\\repeat-0\\command.json": "85bff8c67a639b2831b064b2d6b75519a610ca8f1d3d0818cfba31db9d945a72",
+    "runs\\stack-registers\\repeat-0\\config.json": "b6c2fe2f1c49e9c09a05212d8dd9d6c143f0054b7ad536b3d868868f1aadf517",
+    "runs\\stack-registers\\repeat-0\\console.log": "18cf1f4941767c17dc33d13df8423d3a90dc2d16fd538fe5f8c2997c90dcaf5a",
+    "runs\\stack-registers\\repeat-0\\falcor.log": "50d489ec981d7bbe81238744879ec8168fbf59019d10a996ff589609ef756654",
+    "runs\\stack-registers\\repeat-0\\data\\completed.json": "6fe2bb7e55a81f093cbdf956a53f726ddad6ea2a47807e451908db1513edd5f1",
+    "runs\\stack-registers\\repeat-0\\data\\dda.bin": "53af0bad1a8099506052d4dd96762308e51c34763bde4efb17e46e8a40a5e582",
+    "runs\\stack-registers\\repeat-0\\data\\godot-hdda.bin": "357f403d6cf6a2bb58e2deb45e6550c7a2b3c43b8b0d0348c685d1784d8c524a",
+    "runs\\stack-registers\\repeat-0\\data\\gvdb-hdda.bin": "5606c123585bf870491484a0560ccda94f9d03b0036a4a5630dc3923060f7e5a",
+    "runs\\stack-registers\\repeat-0\\data\\results.json": "9ff4e5a92433bdb3caef09b0a946bd5c150c5510b6a9aed4e714d10ecd9b12d5",
+    "variants\\axis-unroll\\HDDA.slang": "9aa83f11d43670a87f0d9c9caddcce82a591386989fe9f32009f47ae8694de91",
+    "variants\\baseline\\HDDA.slang": "3e9f43367e53b8f8c48a2624a15e676f76443797a79042aafc5375c061fc4e6c",
+    "variants\\constant-levels\\HDDA.slang": "4ca36b00727241865e44addf57b9fd7bdef6e530b66012a0c7c06dbd9eea973c",
+    "variants\\count-levels\\HDDA.slang": "d07418a4ca17ce3b23635a251534ac6246c82db938845bd4df7c9683fe9eb18a",
+    "variants\\count-loads\\HDDA.slang": "a741e75e995c907043170286654ac2099eb9edb3e234269023e3028295a3e0f4",
+    "variants\\count-prepare\\HDDA.slang": "77bd801c2383b6faf7c15eef45895ba6eb848ddbdef6594fc6a859b09b4ddc90",
+    "variants\\count-step\\HDDA.slang": "2471b9f96b686cf17aedcd493cc72035627538106a5eb5a7b4b852c95878b1aa",
+    "variants\\metadata-switch\\HDDA.slang": "099fbbc30bd4b2ac15d0fbad2503b3216c85ccdca517d43f327205b48cce7f53",
+    "variants\\prepare-unroll\\HDDA.slang": "758e780232f7796ccaaa935375d504823d2f9b2c2dcec250c6f4d635d7a9c656",
+    "variants\\reciprocal\\HDDA.slang": "5a708114ea07b66b0589a3d92c75b74640054a27fb80bf9370d73ae55142ca45",
+    "variants\\root-level-1\\HDDA.slang": "1327d7262d5b38f02a637450022b2618d60d6f7dc6b7d19e1256a32b19cd4f66",
+    "variants\\root-shift\\HDDA.slang": "eee16d0af415b2f3227b8ca676026222e43f219c5b14d9bc382928026c622002",
+    "variants\\slab-unroll\\HDDA.slang": "d1865153a591fd2696bbc2c0d14cc81bf1b23bb906d6fef0a09333507a910c00",
+    "variants\\stack-and-reciprocal\\HDDA.slang": "01dad207beca59e4ab0ad8eac70a8a213454d86e7f014657ca1e0c70ae40054e",
+    "variants\\stack-registers\\HDDA.slang": "ce4e88bda03c67453f3c7d51810319efa0129b61b28d95ed3975e443e516f185",
+    "prepare.py": "eb430de89de21038f5913b8a5c369877fb89f84852365690ddf5c10c315100cd",
+    "probe.py": "5b28f985ebad7be5516463ab8045763eda3910679394972a6fbeadedceee1009",
+    "run.py": "d6f65579f38a5af128098af5a564d93e9f803db349ffcdeba8722f5fceed876d",
+    "variants.py": "c3477509b5c83f22806184ca66bf6741f844b4b4e378df79c714c412a41df9fd",
+    "analyze.py": "0c9807e2f3a2321ab60ba16d153465e04bfb591130e55eb71adf5eb834c27a37",
+    "manifest.json": "046d6b7f3b40d05a27f202fe22f022d47a99ec32e6ca69c0b1f01031ae4983b9",
+    "variants.json": "38e91192055083f48be4aba8123820d9907e903c62a4e4d3ff4605546b17d965"
+  },
+  "baseline_mean_visits": {
+    "dda": 268.49833285108025,
+    "gvdb-hdda": 54.49401957947531,
+    "godot-hdda": 53.808567708333335
+  },
+  "dxil": {
+    "baseline": {
+      "alloca3": 24,
+      "alloca7": 4,
+      "sha256": "7de5b05d2a38f8eb8a23c28de2235b2cdca73a5ad48c44d2a855402434bdd1ae"
+    },
+    "prepare-unroll": {
+      "alloca3": 7,
+      "alloca7": 4,
+      "sha256": "32dce8875b2abf4dd649d184395858eee35172dc46b050120910396e876ecfca"
+    }
+  },
+  "historical_dir": "C:\\workspace\\1124RayTracing\\build\\godot-two-scenes-1204\\runs-exclusive\\emerald-square\\cell-0.2",
+  "rename_output_vs_historical": {
+    "dda": true,
+    "gvdb-hdda": true,
+    "godot-hdda": true
+  }
+}

@@ -52,6 +52,7 @@ public:
     void runGVDBQA(const std::string& directory);
     void runGVDBSourceQA(const std::string& directory);
     void runGodotQA(const std::string& directory);
+    void runVVGIQA(const std::string& directory);
     // Explicit offline Bunny capture only; never enabled by normal rendering.
     void captureBunnyDiagnostic(const std::string& directory);
     std::string mBunnyDiagnosticDirectory;
@@ -73,6 +74,10 @@ private:
     double mGlobalHalfError = 0, mGlobalBuildMs = 0;
     void buildBinary(RenderContext*);
     void buildPacked(RenderContext*);
+    void buildVVGI(RenderContext*);
+    ref<Buffer> mpVVGIMasks;
+    uint4 mVVGILevelInfo[4] = {};
+    double mVVGIMs = 0;
     void buildGodotPacked(RenderContext*);
     void buildGVDBSource(RenderContext*);
     void bindGVDBSource(const ShaderVar&);

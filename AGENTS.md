@@ -21,17 +21,21 @@
 | `sdf-enhanced` | `SDF.slang` | 同一距离场，带 omega 超松弛和回退。 |
 | `dda` | `DDA.slang` | 占用 bitset 上的增量 DDA。 |
 | `dda-absolute` | `DDA.slang` | 不累加边界时间的正确性控制变体。 |
-| `hdda` | `HDDA.slang` | 二倍 OR 占用层级上的 HDDA。 |
-| `hdda-packed` | `PackedHDDA.slang`；可切旧路径 | 默认 Godot 参考固定点 8/4/1 步进与打包布局；`packedFullLevels=true` 切到旧浮点完整层级，不是 Godot 模式。 |
+| `gvdb-hdda` | `HDDA.slang` | GVDB Prepare/Next/Step 与父栈参考适配；二倍 OR 占用层级，非完整 GVDB 系统。 |
+| `godot-hdda` | `PackedHDDA.slang`；可切旧路径 | 默认 Godot 参考固定点 8/4/1 步进与打包布局；`packedFullLevels=true` 切到旧浮点完整层级，不是 Godot 模式。 |
 | `hdda-packed-legacy` | `PackedHDDA_Legacy.slang` | 原浮点 64/8/4/1 基线；完整层级开关另见 README。 |
 | `fast-hdda` | `FastHDDA.slang` | 旧 FastHDDA，1/4/8/64 分层与整数节点跨越。 |
-| `fast-hdda-vvgi` | `FastHDDA_VVGI.slang` | 参考所提供 VVGI 源码适配的 1/4/16/64 路径；不是完整 VVGI 布局、clipmap 和渲染系统。 |
+| `fast-hdda-vvgi` | `FastHDDA_VVGI.slang`、`BuildVVGI.cs.slang` | ID17参考绝对出口t/float父栈/epsilon/h÷8偏移与minabs方向，独立四层4³ mask池、1/4/16/64。单volume地址适配，不含未知clipmap helper/layer距离预算；h÷8可漏格。有限尾距以真实叶AABB闭段slab确认；极短/零长段仅查起点叶，无法确认返回未决16，不clamp伪造hit。CPU-r3与1609条合成GPU语义QA通过；三场景14档、42进程主射线速度/HWRT误差见`实验报告/1204.FastHDDA_VVGI_GPU验证与速度误差对比.md`。非精确DDA、非原生VVGI性能结论。 |
 | `gvdb-source` | `GVDBSource.slang` | GVDB HDDAState/rayCast 等源码适配；不是原生 GVDB 分配器和完整系统，存在有限边界 QA 未通过记录。 |
 | `roma-snap` | `ROMA.slang`、`BuildROMA.cs.slang` | 全场景多方向 occupancy 位列，整条射线方向吸附后查询；近似方案。 |
 | `roma-nosnap` | 同上 | 保留原方向，在所选旋转坐标系跨 XY 列遍历并查询位列。 |
 | `hwrt` | `Trace.cs.slang` | Falcor 场景 AS 上 inline RayQuery，不透明三角形参考，不含材质透明裁剪。 |
 | `amd-brixelizer-native` | `NativeBrixelizer.cpp/.h`、`NativeBrixelizer.cs.slang` | **官方 SDK 建场、更新与原样 `FfxBrixelizerTraverseRaw` 查询**。已接好，不要再次从头移植原生外层。Falcor 内仍是追踪实验，不是完整 Brixelizer GI。 |
 | `aabb-roma-brick-snap16` | `BrickRoma.slang`、`BuildBrickRoma.cs.slang` | 独立直接三角建场，单体积 16/4/1 层级；brick 内 16 向局部 7³ occupancy，R8Uint tile。不是原生外层仅替换 SDF 的严格 A/B。 |
+
+界面名称为 **GVDB HDDA** / **Godot HDDA**，脚本规范名为 `gvdb-hdda` / `godot-hdda`；旧 `hdda` / `hdda-packed` 输入仍兼容，读取属性返回规范名。`gvdb-source` 是另一条独立源码适配路径，未改名。历史报告与原始数据保留当时名称。
+
+ID17消费端由`ResultStatus.slang`共享分类：flags16未决/4非法/2预算优先显示黄/青/红，不作为普通hit/miss诊断；24word诊断ABI与WC22预算含义不变，host仍仅允许ID15/16诊断。`test_result_status_contract.py`只做CPU/源码契约检查，Slang构建/GPU待验；其他算法消费语义保持不变。
 
 ### 全场 BDF 实验（新增，待独立审查）
 
@@ -92,7 +96,11 @@
 
 ## 6. 已有报告与近期结果导航（不是通用性能保证）
 
+- FastHDDA广场0.2m瓶颈：`实验报告/1204.FastHDDA广场0.2m瓶颈分析.md`。有界父层回退候选7.177→1.075ms，3进程与1609条语义QA保持完整输出；PM活动线程约4.56→26.95/warp，local流量0，具体机器级机制未确认。候选仅在`build/fast-vvgi-plaza-analysis-1204/`，生产内核未修改。
+- GVDB Source两场景复测：`实验报告/1204.GVDBSource正确性与两场景对比.md`。ID19重新跑23组合成GPU输入，独立盒参考仍有21正常FN、66预算未决；广场/静态256盒四档24进程，与DDA/Godot/SDF/VVGI同轮计时及HWRT误差已复核，严格QA未通过，非同质量排名。
+- 广场0.2米 GVDB HDDA 耗时调查：`实验报告/1204.GVDB_HDDA广场耗时调查.md`。三进程复现约30.17ms；状态重建循环展开虽降至约15.32ms但有命中/深度变化，未改生产内核。规范名改为`gvdb-hdda`/`godot-hdda`，旧输入保留别名。
 - 全方案复测：`实验报告/1130.全方案光线追踪复测简报.md`。
+- Godot HDDA两场景复测：`实验报告/1204.GodotHDDA广场与256立方体对比.md`。固定10位、单volume默认`hdda-packed`，新8320条GPU语义QA通过；两场四档24进程五方法配对与HWRT误差已归档，非原生Godot GI或同质量无损提速结论。
 - Brick Snap16 首版：`实验报告/1126.Brick局部ROMA_Snap16实验报告.md`。
 - 原生消融：`实验报告/1127.原生Brixelizer消融实验.md`。oracle 删除局部 marching 的净差不是 SDF 独占时间或可实现收益的数学上限。
 - GVDB：`实验报告/1201.GVDB源码忠实移植.md`；Godot/VVGI 边界和来源说明见 Falcor README 与各对应报告。

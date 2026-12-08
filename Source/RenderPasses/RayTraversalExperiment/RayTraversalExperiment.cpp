@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <chrono>
+#include <cctype>
 #include <fstream>
 #include <limits>
 #if defined(_WIN32) && FALCOR_HAS_D3D12
@@ -16,13 +17,13 @@
 namespace
 {
 // Stable shader IDs: retired adapter IDs 10..14 must never be reassigned.
-struct Algorithm { uint32_t id; const char* name; };
+struct Algorithm { uint32_t id; const char* name; const char* label = nullptr; };
 const Algorithm kAlgorithms[] = {
     {0, "sdf"},
     {1, "sdf-enhanced"},
     {2, "dda"},
-    {3, "hdda"},
-    {4, "hdda-packed"},
+    {3, "gvdb-hdda", "GVDB HDDA"},
+    {4, "godot-hdda", "Godot HDDA"},
     {5, "fast-hdda"},
     {6, "roma-snap"},
     {7, "roma-nosnap"},
@@ -82,6 +83,7 @@ extern "C" FALCOR_API_EXPORT void registerPlugin(PluginRegistry& registry)
             p.def("runGVDBQA", &RayTraversalExperiment::runGVDBQA);
             p.def("runGVDBSourceQA", &RayTraversalExperiment::runGVDBSourceQA);
             p.def("runGodotQA", &RayTraversalExperiment::runGodotQA);
+            p.def("runVVGIQA", &RayTraversalExperiment::runVVGIQA);
             p.def("captureBunnyDiagnostic", &RayTraversalExperiment::captureBunnyDiagnostic);
             p.def_readwrite("bunnyDiagnosticDirectory", &RayTraversalExperiment::mBunnyDiagnosticDirectory);
         }
@@ -203,8 +205,14 @@ std::string RayTraversalExperiment::getAlgorithm() const
 }
 void RayTraversalExperiment::setAlgorithm(const std::string& s)
 {
+    // Stable IDs/kernels; retain old scene/config names as input aliases.
+    std::string name = s;
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    std::replace(name.begin(), name.end(), ' ', '-');
+    if (name == "hdda") name = "gvdb-hdda";
+    if (name == "hdda-packed") name = "godot-hdda";
     for (const auto& algorithm : kAlgorithms)
-        if (s == algorithm.name)
+        if (name == algorithm.name)
         {
             const uint32_t i = algorithm.id;
             if (mAlgorithm != i)
@@ -276,6 +284,8 @@ void RayTraversalExperiment::releaseData()
     mpInstances = nullptr;
     mpHierarchy = nullptr;
     mpPacked = nullptr;
+    mpVVGIMasks = nullptr;
+    mVVGIMs = 0;
     mpGVDBNodes = nullptr;
     mpGVDBMasks = nullptr;
     mpGVDBChildren = nullptr;
@@ -386,6 +396,9 @@ void RayTraversalExperiment::bindGrid(const ShaderVar& v, uint2 dim)
     bufferIfPresent(v, "occupied", mpOccupancy);
     bufferIfPresent(v, "hierarchy", mpHierarchy);
     bufferIfPresent(v, "packed", mpPacked);
+    bufferIfPresent(v, "vvgiMasks", mpVVGIMasks);
+    auto vvgiCB = v.findMember("VVGICB");
+    if (vvgiCB.isValid()) vvgiCB["gVVGILevelInfo"].setBlob(mVVGILevelInfo, sizeof(mVVGILevelInfo));
     auto godotBlocks = v.findMember("godotBlocks");
     if (godotBlocks.isValid()) godotBlocks = mpGodotBlocks;
     auto godotRegions = v.findMember("godotRegions");
@@ -725,6 +738,41 @@ void RayTraversalExperiment::buildGVDBSource(RenderContext* c)
         }
     });
 }
+void RayTraversalExperiment::buildVVGI(RenderContext* c)
+{
+    if (mpVVGIMasks) return;
+    uint64_t words = 0;
+    for (uint32_t level = 0, edge = 4; level < 4; ++level, edge *= 4)
+    {
+        uint3 shape = divided(mDims, edge);
+        FALCOR_CHECK(words + volume(shape) * 2 < (1ull << 31), "VVGI mask address overflow");
+        mVVGILevelInfo[level] = uint4(shape, uint32_t(words));
+        words += volume(shape) * 2;
+    }
+    checkAllocation(words * 4, "VVGI four-level masks");
+    mpVVGIMasks = mpDevice->createStructuredBuffer(4, uint32_t(words));
+    auto pass = program("BuildVVGI.cs.slang", "buildVVGIMasks");
+    auto v = pass->getRootVar();
+    v["gOcc"] = mpOccupancy;
+    v["gMasks"] = mpVVGIMasks;
+    mVVGIMs = measure(c, [&]() {
+        for (uint32_t level = 0; level < 4; ++level)
+        {
+            auto cb = v["VVGIBuildCB"];
+            const auto info = mVVGILevelInfo[level];
+            cb["gDims"] = mDims;
+            cb["gBuildLevel"] = level;
+            cb["gGroupShape"] = uint3(info.x, info.y, info.z);
+            cb["gDestinationOffset"] = info.w;
+            const auto source = mVVGILevelInfo[level ? level - 1 : 0];
+            cb["gSourceShape"] = uint3(source.x, source.y, source.z);
+            cb["gSourceOffset"] = source.w;
+            linearDispatch(c, pass, volume(uint3(info.x, info.y, info.z)));
+            c->uavBarrier(mpVVGIMasks.get());
+        }
+    });
+    mStructureMs = mVVGIMs;
+}
 void RayTraversalExperiment::buildPacked(RenderContext* c)
 {
     if (mpPacked)
@@ -1019,7 +1067,9 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
             buildGVDBSource(c);
         else if (mAlgorithm == 4 && !mPackedFull)
             buildGodotPacked(c);
-        else if (mAlgorithm == 4 || mAlgorithm == 5 || mAlgorithm == 17 || mAlgorithm == 18)
+        else if (mAlgorithm == 17)
+            buildVVGI(c);
+        else if (mAlgorithm == 4 || mAlgorithm == 5 || mAlgorithm == 18)
             buildPacked(c);
         else if (mAlgorithm == 6 || mAlgorithm == 7)
         {
@@ -1090,6 +1140,7 @@ void RayTraversalExperiment::execute(RenderContext* c, const RenderData& data)
             auto vis = mpVisualize->getRootVar();
             vis["DisplayCB"]["gFrameDim"] = dim;
             vis["DisplayCB"]["gDisplay"] = mDisplay;
+            vis["DisplayCB"]["gAlgorithm"] = mAlgorithm;
             vis["DisplayCB"]["gDepthScale"] = mDepthScale;
             vis["gResult"] = result;
             vis["gColor"] = color;
@@ -1132,7 +1183,7 @@ Properties RayTraversalExperiment::getStatistics() const
     double structure = mAlgorithm == 3
                            ? mBinaryMs
                            : ((mAlgorithm == 4 && !mPackedFull) ? mGodotMs :
-                              ((mAlgorithm == 4 || mAlgorithm == 5 || mAlgorithm == 17 || mAlgorithm == 18) ? mPackedMs : ((mAlgorithm == 6 || mAlgorithm == 7) ? mRomaMs : 0.)));
+                              (mAlgorithm == 17 ? mVVGIMs : ((mAlgorithm == 4 || mAlgorithm == 5 || mAlgorithm == 18) ? mPackedMs : ((mAlgorithm == 6 || mAlgorithm == 7) ? mRomaMs : 0.))));
     if (mAlgorithm == 16)
         structure = mBrixMs;
 #if FALCOR_NATIVE_BRIXELIZER
@@ -1321,6 +1372,57 @@ void RayTraversalExperiment::runGVDBSourceQA(const std::string& directory)
     }
     releaseData(); mDims = uint3(0); mCellSize = savedCell; mDirty = true;
 }
+void RayTraversalExperiment::runVVGIQA(const std::string& directory)
+{
+    // Explicit synthetic offline QA; no production caches or scene occupancy are changed.
+    const auto root = std::filesystem::path(directory);
+    auto read = [&](const char* name, void* data, size_t size) {
+        std::ifstream f(root/name, std::ios::binary);
+        FALCOR_CHECK(f.good(), "Missing VVGI QA input {}", name);
+        f.read(reinterpret_cast<char*>(data), std::streamsize(size));
+        FALCOR_CHECK(size_t(f.gcount()) == size, "Truncated VVGI QA input {}", name);
+    };
+    auto save = [&](const char* name, const void* data, size_t size) {
+        std::ofstream f(root/name, std::ios::binary);
+        FALCOR_CHECK(f.good(), "Cannot write VVGI QA output {}", name);
+        f.write(reinterpret_cast<const char*>(data), std::streamsize(size));
+    };
+    uint32_t header[4]; read("header.bin", header, sizeof(header));
+    const uint3 dims(header[0], header[1], header[2]); const uint32_t count = header[3];
+    FALCOR_CHECK(all(dims > uint3(0)) && all(dims <= uint3(1024)) && count > 0 && count <= 8192, "Invalid VVGI QA shape");
+    std::vector<uint32_t> occ(size_t((volume(dims)+31)/32));
+    std::vector<float4> rays(size_t(count)*2);
+    read("occupied.bin", occ.data(), occ.size()*4);
+    read("rays.bin", rays.data(), rays.size()*sizeof(float4));
+    uint4 infos[4]; uint32_t words = 0;
+    for (uint32_t level=0, edge=4; level<4; ++level,edge*=4) {
+        const auto s=divided(dims,edge); infos[level]=uint4(s,words); words+=uint32_t(volume(s)*2);
+    }
+    auto c=mpDevice->getRenderContext();
+    auto occupancy=mpDevice->createStructuredBuffer(4,uint32_t(occ.size()),ResourceBindFlags::ShaderResource,MemoryType::DeviceLocal,occ.data());
+    auto masks=mpDevice->createStructuredBuffer(4,words);
+    auto rayBuffer=mpDevice->createStructuredBuffer(32,count,ResourceBindFlags::ShaderResource,MemoryType::DeviceLocal,rays.data());
+    auto result=mpDevice->createTexture2D(count,1,ResourceFormat::RGBA32Float,1,1,nullptr,ResourceBindFlags::ShaderResource|ResourceBindFlags::UnorderedAccess);
+    auto build=program("BuildVVGI.cs.slang","buildVVGIMasks");
+    for(uint32_t level=0;level<4;++level) {
+        auto v=build->getRootVar(); auto cb=v["VVGIBuildCB"]; auto info=infos[level], src=infos[level?level-1:0];
+        cb["gDims"]=dims; cb["gBuildLevel"]=level;
+        cb["gGroupShape"]=uint3(info.x,info.y,info.z); cb["gDestinationOffset"]=info.w;
+        cb["gSourceShape"]=uint3(src.x,src.y,src.z); cb["gSourceOffset"]=src.w;
+        v["gOcc"]=occupancy; v["gMasks"]=masks;
+        linearDispatch(c,build,volume(uint3(info.x,info.y,info.z))); c->uavBarrier(masks.get());
+    }
+    auto trace=program("VVGIHDDAQA.cs.slang","main");auto v=trace->getRootVar();
+    v["GridCB"]["gDims"]=dims;v["GridCB"]["gCell"]=1.f;v["GridCB"]["gLo"]=float3(.5f);
+    v["VVGICB"]["gVVGILevelInfo"].setBlob(infos,sizeof(infos));v["vvgiMasks"]=masks;
+    v["qaRays"]=rayBuffer;v["qaResult"]=result;v["QACB"]["count"]=count;
+    trace->execute(c,uint3(count,1,1));
+    auto bytes=c->readTextureSubresource(result.get(),0);save("gpu-result.bin",bytes.data(),bytes.size());
+    c->submit(true);
+    // Buffer::getBlob synchronizes the readback and preserves all mask words.
+    std::vector<uint32_t> maskData(words); masks->getBlob(maskData.data(),0,words*4);
+    save("gpu-masks.bin",maskData.data(),maskData.size()*4);
+}
 void RayTraversalExperiment::runGodotQA(const std::string& directory)
 {
     // Dedicated synthetic source-semantics test. Does not use scene geometry or
@@ -1401,7 +1503,7 @@ void RayTraversalExperiment::renderUI(Gui::Widgets& w)
         return;
     Gui::DropdownList list;
     for (const auto& entry : kAlgorithms)
-        list.push_back({entry.id, entry.name});
+        list.push_back({entry.id, entry.label ? entry.label : entry.name});
     uint32_t algorithm = mAlgorithm;
     if (w.dropdown("Algorithm", list, algorithm))
         for (const auto& entry : kAlgorithms)
@@ -1412,7 +1514,7 @@ void RayTraversalExperiment::renderUI(Gui::Widgets& w)
     float omega = mOmega;
     if (w.var("SDF omega", omega, 1.f, 1.99f, .01f))
         setOmega(omega);
-    if (w.checkbox("Legacy float packed full levels (switches hdda-packed to legacy)", mPackedFull))
+    if (w.checkbox("Legacy float packed full levels (switches Godot HDDA to legacy)", mPackedFull))
         mpTrace = nullptr;
     if (mAlgorithm == 4)
         w.text(mPackedFull ? "Legacy float 64/32/16/8/4/2/1 (not Godot)" : "Godot debug fixed-point 10-bit 8/4/1; quantized ray");

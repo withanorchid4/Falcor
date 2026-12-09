@@ -48,7 +48,8 @@ public:
     Properties getProbePipelineStats() const;
 
 private:
-    enum class FinalGatherMode : uint32_t { Traditional = 0, KajiyaRTDGI = 1 };
+    enum class FinalGatherMode : uint32_t { Traditional = 0, KajiyaRTDGI = 1, ScreenProbeGather = 2 };
+    uint64_t mGatherMethodEpoch = 0;
     struct GatherPreferences
     {
         bool finalGather = false, halfResolutionGather = false, restirGather = false;
@@ -129,6 +130,8 @@ private:
         bool primaryShadingNormalCorrection = true; // Diagnostic A/B override; still honors the GBuffer policy.
         bool halfResolutionGather = false;
         bool jitterHalfGather = false;
+        bool screenProbeGather = false; // Uniform + adaptive screen probes, 64 rays, external accumulation.
+        float screenProbeAdaptiveAllocationFraction = 2.f; // Extra probes / uniform probes; zero disables refinement.
         bool kajiyaRTDGI = false; // Opt-in original-style diffuse screen pipeline, independent of cache backend.
         bool restirGather = false;
         bool restirTemporal = true;
@@ -179,6 +182,10 @@ private:
         ref<RtProgramVars> vars;
         ref<ComputePass> compute; // RTDGI native non-ray stages only.
     } mTrace, mRender, mHalfGather;
+    RayProgram mScreenProbePlace, mScreenProbeAdaptive8, mScreenProbeAdaptive4, mScreenProbeTrace, mScreenProbeResolve;
+    ref<Buffer> mpScreenProbeIrradiance, mpScreenProbeData, mpScreenProbeMap8, mpScreenProbeMap4, mpScreenProbeCounters;
+    uint32_t mScreenProbeAdaptiveCapacity = 0;
+    uint2 mScreenProbeDim = uint2(0);
     RayProgram mWrcTrace;
     ref<ComputePass> mpWrcBuild, mpWrcPrepare, mpWrcShade, mpWrcGather, mpWrcMaintain;
     uint32_t mWrcTypeCount = 0;

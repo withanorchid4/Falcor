@@ -2,7 +2,7 @@
 
 ## Status and provenance
 
-`kajiyaRTDGI=false` is the default. `scripts/KajiyaRTDGI.py` exposes `render_graph_KajiyaRTDGI(backend='wc'|'sharc'|'kajiya'|'ddgi')`, with pass `WorldCache` and HDR `WorldCache.color` output. No Accumulate, NRD, or DDGIReconstruct is required. Native cache training/resolve and AMD native screen probes are not replaced.
+`kajiyaRTDGI=false` is the default. `scripts/KajiyaRTDGI.py` exposes `render_graph_KajiyaRTDGI(backend='wc'|'sharc'|'kajiya'|'ddgi')`, with pass `WorldCache` and raw HDR `WorldCache.color` output. RTDGI itself needs no external filtering. The factory now also connects DDGIReconstruct and Accumulate with scoped runtime bypass, exposing `Accumulate.output`, so the interactive mode selector can safely switch to Traditional or Screen Probe without rebuilding the graph. The two standalone launcher wrappers display this shared chain through ToneMapper. No NRD is added. Native cache training/resolve and AMD native screen probes are not replaced.
 
 This is an **experimental original-style port**, not a bit-identical native renderer and not a claim of validated image equivalence. Algorithm source is Embark Studios' MIT-licensed Kajiya commit `9fdec0f074f9f822d395f9cfd041b58749e32303`, available locally in `build/kajiya-reference-9fdec0f`. Source paths are `assets/shaders/rtdgi/`, `inc/reservoir.hlsl`, `inc/working_color_space.hlsl`, `inc/color/ycbcr.hlsl`, and `ssgi/{ssgi,spatial_filter,upsample,temporal_filter}.hlsl`; orchestration comes from `crates/lib/kajiya/src/renderers/{rtdgi,ssgi}.rs`. Full MIT notice is retained in the port shader and `external/kajiya/LICENSE-MIT`, deployed by the existing CMake target.
 

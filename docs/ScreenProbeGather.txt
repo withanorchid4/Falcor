@@ -1,0 +1,141 @@
+ScreenProbeGather adaptive implementation
+========================================
+Select finalGatherMode='ScreenProbeGather' on RTXGIDDGI, or use the Final gather
+Mode UI. Traditional and KajiyaRTDGI remain available. Serialization preserves
+Traditional preferences while dedicated screen modes force their effective
+settings. The legacy kajiyaRTDGI boolean remains supported.
+
+A uniform probe is placed at the center GBuffer sample of each 16x16 screen
+pixel tile (clamped at partial edge tiles). Two adaptive placement passes refine
+to 8x8 and then 4x4 cells. Each cell scans all its visible pixels, checks coverage
+against completed coarser levels, and selects the uncovered pixel nearest its
+center. Scanning the whole cell captures thin surfaces that miss every center.
+Placement reads GBuffer geometry only: no per-pixel fallback ray is emitted.
+
+screenProbeAdaptiveAllocationFraction controls extra probes / uniform probes,
+defaults to 2, and accepts 0..8. Zero disables adaptive allocation. The GPU atomically
+allocates from a bounded pool; 8x8 placement has priority over 4x4 placement.
+At the default, total tracing is at most 3x the original uniform-only ray budget,
+and usually less because covered cells do not spawn probes. This is a simplified
+implementation inspired by Lumen's adaptive downsampling, not a UE source port.
+References:
+  https://advances.realtimerendering.com/s2022/SIGGRAPH2022-Advances-Lumen-Wright%20et%20al.pdf
+  https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-performance-guide-for-unreal-engine
+
+Each valid uniform or allocated adaptive probe traces exactly 64
+cosine-weighted hemisphere rays every frame. A deterministic frame/probe phase
+rotates azimuth and Cranley-Patterson-shifts the radial uniform dimension of a
+Hammersley direction set. Both dimensions change across frames/probes; azimuth
+rotation alone would leave fixed radial rings that accumulation cannot fill.
+The A-to-B segment uses existing alpha-aware
+triangle tracing, environment misses and UnifiedFinalGather.slang's
+finalGatherHitRadiance contract. Native cache training is unchanged.
+
+Probe storage contains incident irradiance divided by pi, without A albedo.
+The full-resolution resolve reconstructs GBuffer geometry, looks up neighboring
+3x3 cells at each level, and uses tent weights about the actual representative
+pixel positions. It rejects incompatible normal, depth and tangent-plane geometry.
+Placement and resolve share this exact coverage predicate. The receiving pixel applies its diffuse
+albedo once. The original full-resolution primary pass supplies analytic direct,
+emission/background; resolve adds indirect. completedColor=true bypasses sparse
+reconstruction. rtdgiFiltered=false keeps external progressive accumulation on.
+DDGIAccumulated.py supplies gatherMethodEpoch to AccumulatePass's generic
+resetEpochDictionaryKey protocol, so mode changes reset even with autoReset off
+or stopped max-frame accumulation. Other graphs should connect the same scoped
+producer key and retain a resource edge from the producer to AccumulatePass.
+
+Dedicated buffers/programs are created only for this mode, resized on demand,
+released when switching modes or scenes, and probe storage is released with GI
+off. Placement maps are rebuilt every frame. Budget changes reset accumulation,
+including capped accumulation with autoReset off. No temporal probe state exists.
+Stats expose screenProbeAdaptiveCapacity, screenProbeAdaptiveCount,
+screenProbeAdaptiveOverflow (rejected allocations), screenProbeUnsupportedPixels
+(all valid visible surfaces with no compatible support), and
+screenProbeUniformValidCount. screenProbeAdaptive8Count and
+screenProbeAdaptive4Count separate the two refinement levels.
+screenProbeAllocatedBytes includes irradiance,
+32-byte geometry records, both index maps and counters. Inspecting stats reads
+GPU counters synchronously; rendering itself has no counter readback.
+AMD native GI12 and raster capture are not
+supported by this minimal screen mode. No UE radiance cache, surface cache, HZB,
+probe temporal/spatial filter, RTR or specular gather is added.
+
+Known limitations: one adaptive probe per cell cannot represent multiple
+incompatible uncovered surfaces within a 4x4 cell. The bounded pool can exhaust;
+atomic allocation under overflow is not globally ranked and may change with GPU
+scheduling. Such pixels may still receive zero indirect; counters disclose this
+instead of silently extending the budget or tracing fallback rays. Directional radiance is reduced to a single
+cosine integral about the representative geometric normal. Geometry thresholds
+are fixed heuristics, not production Lumen. Serial 64-ray work per probe favors
+simplicity over occupancy. GPU JIT and functional switching/routing have been
+validated; image quality against PT and performance remain unmeasured.
+
+Validation without GPU:
+  python -I tests/ddgi/test_screen_probe_gather_contract.py
+  cmake --build build/windows-vs2022 --config Release --target RTXGIDDGI AccumulatePass
+Optional GPU smoke script: tests/ddgi/screen_probe_gather_smoke.py
+Offline smoke checker: tests/ddgi/check_screen_probe_gather_smoke.py <output-dir>
+Historical uniform-only GPU validation: build/screen-probe-gpu-20261209/matrix-r2-captures.
+Four backends x Accum enabled/disabled, 80 stages and 240 EXRs passed the checker.
+Covers Traditional/SP/RTDGI transitions, GI off/on, 321x181 to 319x179 resize,
+preference restoration, epoch-driven accumulation reset and exact output routing.
+The first matrix exposed a pre-existing Accumulate Stop-before-resize black-output
+bug; resolution detection now precedes Stop and the complete rerun passed.
+No PT reference or performance measurements were performed.
+
+Follow-up bug review found two gaps in that matrix: it omitted the standalone
+DDGIKajiyaRTDGI/KajiyaCacheRTDGI launcher entries, and Lambert materials cannot
+expose missing specular direct light. Those entries now share reconstruction and
+external accumulation, with RTDGI runtime bypass. Primary direct lighting keeps
+the full material BRDF; only Screen Probe indirect gathering is diffuse-only.
+Targeted regression: final_gather_entry_bugfix_smoke.py and its offline checker.
+GPU validation passed at build/screen-probe-gpu-20261209/entry-bugfix-captures:
+20 standalone-entry transition stages (two entries x Accum on/off x five stages),
+plus four backend GI-off metal direct-light comparisons. Traditional and Screen
+Probe direct-only images match exactly and contain nonzero specular highlights.
+This supplements the earlier Lambert matrix; it is not PT or performance validation.
+
+Adaptive coverage regression:
+  SCREEN_PROBE_ADAPTIVE_OUTPUT=<new-output-dir>
+  Mogwai --headless --deferred --script tests/ddgi/screen_probe_adaptive_smoke.py
+  python tests/ddgi/check_screen_probe_adaptive_smoke.py <new-output-dir>
+The scene uses a narrow .5 Lambert strip missing every uniform probe center and
+a unit-radiance emissive enclosure. Uniform-only must reproduce a black strip;
+adaptive placement must restore .5 indirect in the FIRST frame. It also covers
+resize inside the same uniform-grid dimensions, deliberate pool exhaustion,
+GI off/on, allocation accounting and accumulation reset across four backends.
+The enclosure avoids an independently reproduced pre-existing WorldCache device
+removal with the unit-environment test scene, present in Traditional mode too.
+No PT reference is computed by these regressions.
+
+Coverage assertions and .5 energy checks passed for 24 stages across all four
+backends at build/screen-probe-adaptive-r6-20261209 (checked.json). For each backend,
+the 321x181 negative control has 543 black receiver pixels. With the default
+adaptive pool it allocates 69 extra probes and has zero black receiver pixels,
+zero unsupported visible pixels and zero allocation overflow. The 327x183 case
+has 549 receiver pixels, all supported with 46 extra probes. These controlled
+results do not establish full coverage in complex scenes or measure performance.
+Final Release build and the same 24-stage analytic regression passed again at
+build/screen-probe-adaptive-final-20261209 after clearing ProgramVars references
+on GI disable, confirming the adaptive allocations are released and re-created.
+
+Complex-scene budget/4-pixel-level exercise:
+  SCREEN_PROBE_COVERAGE_OUTPUT=<new-output-dir>
+  Mogwai --headless --deferred --script tests/ddgi/screen_probe_adaptive_coverage.py
+It records Sponza coverage at fractions 0, 2 and 8 and checks that increasing the
+pool reduces unsupported pixels and actually exercises 4-pixel refinement.
+Passed at build/screen-probe-adaptive-coverage-20261209. At 321x181 the uniform
+case had 17,201 unsupported visible pixels. Fraction 2 allocated 504 probes
+(all at the 8-pixel level), overflowed 1,329 candidates and left 7,205 unsupported
+pixels. Fraction 8 allocated 648 / 980 probes at the 8 / 4-pixel levels, had no
+allocation overflow and left 1,742 unsupported pixels. The latter exposes the
+minimum-cell/compatibility limit even with sufficient pool capacity; this version
+does not promise to eliminate all complex-scene black patches. Allocation under
+overflow is scheduling-dependent, so exact fraction-2 counts can vary per run.
+
+Adaptive mode-switch regression passed at
+build/screen-probe-adaptive-matrix-20261209: 8 runs, 80 stages, 240 EXRs.
+The default bounded pool does exhaust on Sponza at 321x181; approximately
+7,400-8,500 visible pixels still lack compatible probes in the first adaptive
+frame. This is a coverage limitation, not a guarantee that every such pixel is
+visibly black (some surfaces have zero diffuse response or direct lighting).

@@ -53,6 +53,7 @@ target_sources(RTXGIDDGI PRIVATE
     DDGIReconstruct.h
     DDGIReconstruct.cs.slang
     ReSTIRGather.slang
+    ScreenProbeGather.slang
     UnifiedFinalGather.slang
     RTXGIDDGI.rt.slang
     WorldRadianceCache.rt.slang

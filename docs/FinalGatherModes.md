@@ -20,6 +20,13 @@ expand its fidelity or geometry coverage.
   independently of forced effective RTDGI settings. Switching back restores them.
   Property edits while RTDGI is active edit those saved preferences. Serialization
   preserves the preferences, not the forced settings.
+- **Screen Probe Gather + Accumulation** uses a 16-pixel base grid and adaptive
+  8/4-pixel placement on surfaces lacking compatible support. All rays originate
+  from probes; there is no per-pixel ray fallback. Each valid probe traces 64 rays.
+  `screenProbeAdaptiveAllocationFraction` (default 2, range 0..8) bounds the extra
+  probe pool relative to the base grid. Its complete color bypasses reconstruction
+  and uses external accumulation. Budget edits reset accumulation. See
+  [placement details and limitations](ScreenProbeGather.txt).
 
 Use the existing pass instance, not `graph.updatePass()` (which recreates it):
 
@@ -45,12 +52,13 @@ preservation during these transitions.
 The supported interactive graph has one GI producer. Mode keys are instance-scoped,
 but the existing reconstruction gatherOffset key is still shared; multiple GI
 producers with different half-resolution jitter phases are not supported here.
-Existing Accumulate behavior also has limitations unrelated to mode bypass:
-maxFrameCount=Stop can return before detecting a later traditional-mode resize,
-and setScene(nullptr) has an existing null-scene handling issue. This integration
-does not repair those general paths. Its smoke resizes while RTDGI bypass is active
-and exercises fresh first frames after bypass transitions. Both new copy paths
+Accumulate detects input resolution changes before maxFrameCount=Stop can return;
+this fixes the stopped-history black output found by the Screen Probe resize matrix.
+setScene(nullptr) still has an existing null-scene handling issue. Both copy paths
 explicitly select mip 0 and array slice 0 rather than exposing all source mips.
+The standalone DDGIKajiyaRTDGI and KajiyaCacheRTDGI interactive entries also use the
+shared reconstruction/accumulation chain, so their mode selectors remain functional
+when leaving RTDGI. RTDGI bypasses these stages through the same scoped protocol.
 
 ## Graph protocol
 

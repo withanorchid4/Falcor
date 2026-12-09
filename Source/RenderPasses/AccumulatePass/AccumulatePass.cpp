@@ -65,7 +65,9 @@ AccumulatePass::AccumulatePass(ref<Device> pDevice, const Properties& props) : R
     // Deserialize pass from dictionary.
     for (const auto& [key, value] : props)
     {
-        if (key == "bypassDictionaryKey")
+        if (key == "resetEpochDictionaryKey")
+            mResetEpochDictionaryKey = value.operator std::string();
+        else if (key == "bypassDictionaryKey")
             mBypassDictionaryKey = value.operator std::string();
         else if (key == kEnabled)
             mEnabled = value;
@@ -102,6 +104,7 @@ Properties AccumulatePass::getProperties() const
     Properties props;
     props[kEnabled] = mEnabled;
     props["bypassDictionaryKey"] = mBypassDictionaryKey;
+    props["resetEpochDictionaryKey"] = mResetEpochDictionaryKey;
     if (mOutputFormat != ResourceFormat::Unknown)
         props[kOutputFormat] = mOutputFormat;
     props[kOutputSize] = mOutputSizeSelection;
@@ -130,6 +133,12 @@ RenderPassReflection AccumulatePass::reflect(const CompileData& compileData)
 
 void AccumulatePass::execute(RenderContext* pRenderContext, const RenderData& renderData)
 {
+    if (!mResetEpochDictionaryKey.empty())
+    {
+        const uint64_t epoch = renderData.getDictionary().getValue(mResetEpochDictionaryKey, uint64_t(0));
+        if (epoch != mLastResetEpoch) reset(); // Also when autoReset=false or accumulation is stopped.
+        mLastResetEpoch = epoch;
+    }
     const bool bypass = !mBypassDictionaryKey.empty() && renderData.getDictionary().getValue(mBypassDictionaryKey, false);
     if (bypass != mWasBypassed) reset(); // Independent of autoReset and max-frame Stop.
     mWasBypassed = bypass;
@@ -169,22 +178,9 @@ void AccumulatePass::execute(RenderContext* pRenderContext, const RenderData& re
         }
     }
 
-    // Check if we reached max number of frames to accumulate and handle overflow.
-    if (mMaxFrameCount > 0 && mFrameCount == mMaxFrameCount)
-    {
-        switch (mOverflowMode)
-        {
-        case OverflowMode::Stop:
-            return;
-        case OverflowMode::Reset:
-            reset();
-            break;
-        case OverflowMode::EMA:
-            break;
-        }
-    }
+    // Grab our input/output buffers before Stop can return: resizing replaces
+    // the output texture, so a stopped history must first be invalidated.
 
-    // Grab our input/output buffers.
     ref<Texture> pSrc = renderData.getTexture(kInputChannel);
     ref<Texture> pDst = renderData.getTexture(kOutputChannel);
     FALCOR_ASSERT(pSrc && pDst);
@@ -197,6 +193,21 @@ void AccumulatePass::execute(RenderContext* pRenderContext, const RenderData& re
     {
         mFrameDim = resolution;
         reset();
+    }
+
+    // Check the frame limit only after detecting a resized input/output.
+    if (mMaxFrameCount > 0 && mFrameCount == mMaxFrameCount)
+    {
+        switch (mOverflowMode)
+        {
+        case OverflowMode::Stop:
+            return;
+        case OverflowMode::Reset:
+            reset();
+            break;
+        case OverflowMode::EMA:
+            break;
+        }
     }
 
     // Verify that output is non-integer format. It shouldn't be since reflect() requests a floating-point format.

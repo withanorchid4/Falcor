@@ -26,6 +26,7 @@ class Graph:
     def getPass(self, name): return self.passes[name]
     def addEdge(self, source, target): self.edges.append((source, target))
     def markOutput(self, name): self.outputs.append(name)
+    def unmarkOutput(self, name): self.outputs.remove(name)
 
 
 class FinalGatherModeContracts(unittest.TestCase):
@@ -38,6 +39,8 @@ class FinalGatherModeContracts(unittest.TestCase):
                 ('LumenWorldCache.py', 'LumenWorldCache', 'WorldCache'),
                 ('SHaRC.py', 'SHaRC', 'WorldCache'),
                 ('Kajiya.py', 'Kajiya', 'WorldCache'),
+                ('DDGIKajiyaRTDGI.py', 'DDGIKajiyaRTDGI', 'DDGI'),
+                ('KajiyaCacheRTDGI.py', 'KajiyaCacheRTDGI', 'WorldCache'),
             ):
                 with self.subTest(script=script):
                     graph = runpy.run_path(str(ROOT / 'scripts' / script))[variable]
@@ -47,6 +50,12 @@ class FinalGatherModeContracts(unittest.TestCase):
                     self.assertEqual(graph.passes['Reconstruct'].properties['completedColorKey'], key)
                     self.assertEqual(graph.passes['Accumulate'].properties['bypassDictionaryKey'], producer + '.rtdgiFiltered')
                     self.assertTrue(graph.passes['Accumulate'].properties['enabled'])
+                    self.assertEqual(graph.passes['Accumulate'].properties['resetEpochDictionaryKey'], producer + '.gatherMethodEpoch')
+                    self.assertIn(('Accumulate.output', 'Display.src'), graph.edges)
+                    self.assertEqual(graph.outputs, ['Display.dst'])
+                    if 'RTDGI' in variable:
+                        self.assertTrue(graph.passes[producer].properties['kajiyaRTDGI'])
+                        self.assertTrue(graph.passes[producer].properties['halfResolutionGather'])
 
     def test_preferences_are_restored_before_property_overlay_and_forcing(self):
         begin = HOST.index('void RTXGIDDGI::setProperties')
@@ -57,12 +66,13 @@ class FinalGatherModeContracts(unittest.TestCase):
         self.assertIn('Conflicting final gather modes.', body)
         self.assertIn('!next.amdGI12 && !next.rasterProbeUpdate', body)
         self.assertIn('mKajiyaRTDGI = {};', body)
-        self.assertIn('p["finalGatherMode"] = mOptions.kajiyaRTDGI', HOST)
+        self.assertIn('if (mOptions.kajiyaRTDGI || mOptions.screenProbeGather) mGatherPreferences.restore(next)', body)
+        self.assertIn('p["finalGatherMode"] = mOptions.screenProbeGather ? "ScreenProbeGather" : mOptions.kajiyaRTDGI', HOST)
         self.assertIn('p["gatherSpecular"] = mGatherPreferences.gatherSpecular', HOST)
 
     def test_protocol_is_opt_in_and_published_every_execute(self):
         body = HOST[HOST.index('void RTXGIDDGI::execute'):]
-        self.assertIn('data.getDictionary()[getName() + ".completedColor"] = mOptions.kajiyaRTDGI;', body)
+        self.assertIn('data.getDictionary()[getName() + ".completedColor"] = mOptions.kajiyaRTDGI || mOptions.screenProbeGather;', body)
         self.assertLess(body.index('".rtdgiFiltered"] = false'), body.index('if (!mpScene || !mSupported)'))
         self.assertLess(body.index('executeKajiyaRTDGI(context, data);'), body.index('".rtdgiFiltered"] = true'))
         accum = (ROOT / 'Source/RenderPasses/AccumulatePass/AccumulatePass.cpp').read_text()
@@ -89,7 +99,7 @@ class FinalGatherModeContracts(unittest.TestCase):
         self.assertIn('mOptions.amdGI12 || mOptions.rasterProbeUpdate', ui)
         kj = ui[ui.index('if (mOptions.kajiya)'):ui.index('if (mOptions.worldCache)')]
         self.assertIn('renderFinalGatherModeUI(gather, p)', kj)
-        self.assertIn('!options.kajiyaRTDGI && widgets.checkbox("Raster cubemap probe capture"', ui)
+        self.assertIn('!options.kajiyaRTDGI && !options.screenProbeGather && widgets.checkbox("Raster cubemap probe capture"', ui)
         wc = (ROOT / 'Source/RenderPasses/RTXGIDDGI/LumenWorldCache.cpp').read_text()
         self.assertIn('if (renderFinalGatherModeUI(gather, p))', wc)
         self.assertEqual(ui.count('renderFinalGatherModeUI(gather, p)'), 2)

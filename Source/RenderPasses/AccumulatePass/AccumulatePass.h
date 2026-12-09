@@ -139,6 +139,8 @@ protected:
     /// True if accumulation is enabled.
     bool mEnabled = true;
     // Opt-in producer protocol: bypass external accumulation without changing user preference.
+    std::string mResetEpochDictionaryKey;
+    uint64_t mLastResetEpoch = 0;
     std::string mBypassDictionaryKey;
     bool mWasBypassed = false;
     /// Reset accumulation automatically upon scene changes and refresh flags.

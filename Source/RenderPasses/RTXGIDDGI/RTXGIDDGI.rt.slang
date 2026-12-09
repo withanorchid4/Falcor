@@ -608,6 +608,24 @@ bool screenCacheLookup(ShadingData sd, out float3 radiance)
 #endif
 
 #include "UnifiedFinalGather.slang"
+#ifndef SCREEN_PROBE_GATHER
+#define SCREEN_PROBE_GATHER 0
+#endif
+#if SCREEN_PROBE_GATHER
+RWStructuredBuffer<float4> gScreenProbeIrradiance;
+struct ScreenProbeData
+{
+    uint2 pixel;
+    float3 position;
+    float3 normal;
+};
+RWStructuredBuffer<ScreenProbeData> gScreenProbeData;
+RWStructuredBuffer<uint> gScreenProbeMap8;
+RWStructuredBuffer<uint> gScreenProbeMap4;
+// Requested, overflow, unsupported pixels, valid uniform, allocated at 8 / 4.
+RWStructuredBuffer<uint> gScreenProbeCounters;
+cbuffer ScreenProbeCB { uint gScreenProbeAdaptiveCapacity; }
+#endif
 
 // One camera-side reflection segment followed by DDGI termination.
 // Reconstruct the material AFTER setting the lobe mask: StandardBSDF caches it.
@@ -706,7 +724,7 @@ void shadePixel(uint2 pixel, bool gatherOnly)
             color = finiteRadiance(properties.emission, 0u) + ((gFinalGather || (AMD_GI12_NATIVE_GATHER && gEnableGI)) ?
                 evaluateAnalyticDirect(sd, material, false, sg) : evaluateDirect(sd, material, false, sg, primaryMaterialHints()));
         }
-        if (!RESTIR_GATHER && !KAJIYA_RTDGI && gEnableGI && validSurface(sd) && (gatherOnly || !SPLIT_HALF_GATHER))
+        if (!RESTIR_GATHER && !KAJIYA_RTDGI && !SCREEN_PROBE_GATHER && gEnableGI && validSurface(sd) && (gatherOnly || !SPLIT_HALF_GATHER))
         {
             #if AMD_GI12_NATIVE_GATHER
             // Native SH contains incident radiance including sky/emitter hits.
@@ -782,6 +800,8 @@ void shadePixel(uint2 pixel, bool gatherOnly)
     gOutputIndirect[pixel] = float4(indirect, 1.f);
 #endif
 }
+
+#include "ScreenProbeGather.slang"
 
 [shader("raygeneration")]
 void render()

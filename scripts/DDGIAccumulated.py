@@ -1,9 +1,9 @@
 """Static convergence comparison: no NRD, progressive full-image accumulation."""
 from falcor import *
 
-def render_graph_DDGIAccumulated(mode='full', interactive=False, world_cache=False):
+def render_graph_DDGIAccumulated(mode='full', interactive=False, world_cache=False, pass_name=None):
     if mode not in ['ddgi','half','full']:raise ValueError(mode)
-    name='WorldCache' if world_cache else 'DDGI'
+    name=pass_name or ('WorldCache' if world_cache else 'DDGI')
     g=RenderGraph('LumenWorldCache' if world_cache else 'DDGIAccumulated_'+mode)
     g.addPass(createPass('GBufferRT',{'samplePattern':'Center','useAlphaTest':True,'useDOF':False}),'Visibility')
     g.addPass(createPass('RTXGIDDGI',{'finalGather':mode!='ddgi',
@@ -21,7 +21,7 @@ def render_graph_DDGIAccumulated(mode='full', interactive=False, world_cache=Fal
         g.addEdge('Visibility.normW','Reconstruct.normal')
         g.addEdge('Visibility.linearZ','Reconstruct.depth')
         output='Reconstruct.color'
-    g.addPass(createPass('AccumulatePass',{'enabled':True,'autoReset':True,'precisionMode':'Single','bypassDictionaryKey':name+'.rtdgiFiltered'}),'Accumulate')
+    g.addPass(createPass('AccumulatePass',{'enabled':True,'autoReset':True,'precisionMode':'Single','bypassDictionaryKey':name+'.rtdgiFiltered','resetEpochDictionaryKey':name+'.gatherMethodEpoch'}),'Accumulate')
     g.addPass(createPass('ToneMapper',{'autoExposure':False}),'Display')
     g.addEdge(output,'Accumulate.input');g.addEdge('Accumulate.output','Display.src')
     g.markOutput('Display.dst')

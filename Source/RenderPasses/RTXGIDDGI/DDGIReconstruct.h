@@ -15,5 +15,6 @@ public:
     void execute(RenderContext* context, const RenderData& data) override;
 private:
     bool mPrepare = false;
+    std::string mColorModeKey;
     ref<ComputePass> mpPass;
 };

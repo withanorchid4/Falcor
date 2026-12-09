@@ -189,12 +189,34 @@ Properties RTXGIDDGI::getProperties() const
     p["wrcCellsXRay"] = mOptions.wrcCellsXRay;
     p["wrcCellsLod"] = mOptions.wrcCellsLod;
     p["wrcCellsOpacity"] = mOptions.wrcCellsOpacity;
+    p["finalGatherMode"] = mOptions.kajiyaRTDGI ? "KajiyaRTDGI" : "Traditional";
+    if (mOptions.kajiyaRTDGI)
+    {
+        p["finalGather"] = mGatherPreferences.finalGather;
+        p["halfResolutionGather"] = mGatherPreferences.halfResolutionGather;
+        p["restirGather"] = mGatherPreferences.restirGather;
+        p["useRTXDI"] = mGatherPreferences.useRTXDI;
+        p["useWRC"] = mGatherPreferences.useWRC;
+        p["commonCacheGather"] = mGatherPreferences.commonCacheGather;
+        p["gatherDiffuse"] = mGatherPreferences.gatherDiffuse;
+        p["gatherSpecular"] = mGatherPreferences.gatherSpecular;
+    }
     return p;
 }
 
 void RTXGIDDGI::setProperties(const Properties& properties)
 {
     Options next = mOptions;
+    // Edit saved traditional preferences, never the forced RTDGI effective values.
+    if (mOptions.kajiyaRTDGI) mGatherPreferences.restore(next);
+    if (properties.has("finalGatherMode"))
+    {
+        const std::string mode = properties["finalGatherMode"];
+        FALCOR_CHECK(mode == "Traditional" || mode == "KajiyaRTDGI", "Unknown finalGatherMode '{}'.", mode);
+        next.kajiyaRTDGI = mode == "KajiyaRTDGI";
+        if (properties.has("kajiyaRTDGI"))
+            FALCOR_CHECK(bool(properties["kajiyaRTDGI"]) == next.kajiyaRTDGI, "Conflicting final gather modes.");
+    }
     bool refreshLighting = false;
     for (const auto& [name, value] : properties)
     {
@@ -283,6 +305,7 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         else if (name == "restirIntegrateRadius") next.restirIntegrateRadius = value;
         else if (name == "restirFullResolution") next.restirFullResolution = value;
         else if (name == "kajiyaRTDGI") next.kajiyaRTDGI = value;
+        else if (name == "finalGatherMode") {} // Parsed before iteration; dictionary order is unspecified.
         else if (name == "restirGather") next.restirGather = value;
         else if (name == "restirHistoryLength") next.restirHistoryLength = value;
         else if (name == "restirMaxAge") next.restirMaxAge = value;
@@ -314,6 +337,15 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         else if (name == "wrcCellsLod") next.wrcCellsLod = value;
         else if (name == "wrcCellsOpacity") next.wrcCellsOpacity = value;
         else FALCOR_THROW("Unknown RTXGIDDGI property '{}'.", name);
+    }
+    GatherPreferences preferences;
+    preferences.save(next);
+    if (next.kajiyaRTDGI)
+    {
+        FALCOR_CHECK(!next.amdGI12 && !next.rasterProbeUpdate, "Kajiya RTDGI does not support AMD GI12 or raster probe update.");
+        next.finalGather = true; next.halfResolutionGather = false; next.restirGather = false;
+        next.useRTXDI = false; next.useWRC = false; next.commonCacheGather = true;
+        next.gatherDiffuse = true; next.gatherSpecular = false;
     }
     FALCOR_CHECK(all(next.counts >= uint3(2)) && all(next.counts <= uint3(32)), "DDGI gridCounts must be 2..32 per axis.");
     FALCOR_CHECK(next.probesPerFrame >= 1 && next.probesPerFrame <= 32768, "Probe budget must be 1..32768.");
@@ -446,7 +478,13 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         next.useWRC = false;
     }
     if (next.kajiyaRTDGI != mOptions.kajiyaRTDGI)
-    { mKajiyaRTDGI.reset = true; mRebuildPrograms = true; requestRecompile(); }
+    {
+        // Release dedicated screen history on exit; no GI pass/scene reconstruction.
+        mKajiyaRTDGI = {};
+        mRestirResetPending = true;
+        mRebuildPrograms = true;
+        requestRecompile();
+    }
     if (next.enableGI != mOptions.enableGI) mKajiyaRTDGI.reset = true;
     if (refreshLighting) mKajiyaRTDGI.reset = true;
     // Compare normalized options: native gather may force half/FG off above.
@@ -456,6 +494,7 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         requestRecompile();
     mRestirResetPending |= refreshLighting;
     if (next.kajiyaDiagnostics != mOptions.kajiyaDiagnostics) mKjDiagnosticsEnabled = false;
+    mGatherPreferences = preferences;
     mOptions = next;
     mOptionsChanged |= refreshLighting;
 }
@@ -1265,6 +1304,9 @@ void RTXGIDDGI::bindCommonScaleDiagnostics(const ShaderVar& root)
 }
 void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
 {
+    // Scoped, per-frame protocol. Consumers must have a resource edge from this pass.
+    data.getDictionary()[getName() + ".completedColor"] = mOptions.kajiyaRTDGI;
+    data.getDictionary()[getName() + ".rtdgiFiltered"] = false;
     if (!mpCommonScaleStats) mpCommonScaleStats=mpDevice->createStructuredBuffer(4,33,kTextureFlags);
     if (mOptions.commonScaleDiagnostics) context->clearUAV(mpCommonScaleStats->getUAV().get(),uint4(0));
     // Quantized Hammersley(i, 8) in a 2x2 block: all four phases occur twice.
@@ -1458,7 +1500,12 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
         mRestirPreviousOffset = mGatherOffset;
         mRestirHistoryValid = true;
     }
-    if (mOptions.kajiyaRTDGI && mOptions.enableGI) executeKajiyaRTDGI(context, data);
+    if (mOptions.kajiyaRTDGI && mOptions.enableGI)
+    {
+        executeKajiyaRTDGI(context, data);
+        // Internal indirect temporal filtering completed; primary direct is composed afterwards.
+        data.getDictionary()[getName() + ".rtdgiFiltered"] = true;
+    }
     else mKajiyaRTDGI.stageMask = 0;
     drawWrcCells(context, data.getTexture("color"));
     drawProbeVisualization(context, data);
@@ -1739,6 +1786,21 @@ Properties RTXGIDDGI::getStats() const
     return stats;
 }
 
+bool RTXGIDDGI::renderFinalGatherModeUI(Gui::Widgets& gather, Properties& properties)
+{
+    uint32_t mode = uint32_t(mOptions.kajiyaRTDGI ? FinalGatherMode::KajiyaRTDGI : FinalGatherMode::Traditional);
+    const Gui::DropdownList modes = {{0, "Traditional FG + Accumulation"}, {1, "Kajiya RTDGI"}};
+    const bool raster = properties.has("rasterProbeUpdate") ? bool(properties["rasterProbeUpdate"]) : mOptions.rasterProbeUpdate;
+    if (mOptions.amdGI12 || mOptions.rasterProbeUpdate || raster)
+        gather.text("Kajiya RTDGI is not supported by AMD GI12 or raster probe capture.");
+    else if (gather.dropdown("Mode", modes, mode))
+        properties["finalGatherMode"] = mode == 1 ? "KajiyaRTDGI" : "Traditional";
+    if (mOptions.kajiyaRTDGI)
+        gather.text("RTDGI resolves and accumulates internally. Traditional preferences are retained.");
+    // Hide traditional-only controls immediately when selecting RTDGI.
+    return mode == uint32_t(FinalGatherMode::Traditional);
+}
+
 void RTXGIDDGI::renderUI(Gui::Widgets& widgets)
 {
     if (mOptions.kajiya)
@@ -1750,6 +1812,18 @@ void RTXGIDDGI::renderUI(Gui::Widgets& widgets)
             Properties p; p["kajiyaLinearSH"] = linearSH; setProperties(p);
         }
         widgets.tooltip("On: linear cosine-convolved SH. Off: native Geomerics nonlinear reconstruction. Clear screen accumulation after switching.");
+        Properties p;
+        if (auto gather = widgets.group("Final gather", true))
+        {
+            if (renderFinalGatherModeUI(gather, p))
+            {
+                uint32_t resolution = mOptions.halfResolutionGather ? 0u : 1u;
+                if (gather.dropdown("Resolution", {{0, "Half"}, {1, "Full"}}, resolution)) p["halfResolutionGather"] = resolution == 0;
+                bool jitter = mOptions.jitterHalfGather;
+                if (gather.checkbox("Jitter sample position", jitter)) p["jitterHalfGather"] = jitter;
+            }
+        }
+        if (!p.empty()) setProperties(p);
         return;
     }
     if (mOptions.worldCache) { renderWorldCacheUI(widgets); return; }
@@ -1758,7 +1832,7 @@ void RTXGIDDGI::renderUI(Gui::Widgets& widgets)
     widgets.text("Probe updates: " + std::to_string(mUpdatedFrames));
     Properties p;
     auto options = mOptions;
-    if (widgets.checkbox("Raster cubemap probe capture", options.rasterProbeUpdate)) p["rasterProbeUpdate"] = options.rasterProbeUpdate;
+    if (!options.kajiyaRTDGI && widgets.checkbox("Raster cubemap probe capture", options.rasterProbeUpdate)) p["rasterProbeUpdate"] = options.rasterProbeUpdate;
     if (options.rasterProbeUpdate && widgets.checkbox("Cull objects per probe face", options.optimizedProbeCapture)) p["optimizedProbeCapture"] = options.optimizedProbeCapture;
     if (options.rasterProbeUpdate && options.optimizedProbeCapture)
     {
@@ -1791,6 +1865,8 @@ void RTXGIDDGI::renderUI(Gui::Widgets& widgets)
     widgets.tooltip("Off: original 8-probe interpolation. On: 4 corners of the containing grid tetrahedron. Changing clears probe and image history.");
     if (auto gather = widgets.group("Final gather", true))
     {
+        if (renderFinalGatherModeUI(gather, p))
+        {
         if (gather.checkbox("Enabled", options.finalGather)) p["finalGather"] = options.finalGather;
         gather.tooltip("Trace diffuse and specular reflection from primary visibility. Uses internal direct lighting to avoid double-counting environment/emissive hits. No recursive specular or transmission.");
         uint32_t gatherResolution = options.halfResolutionGather ? 0u : 1u;
@@ -1834,6 +1910,7 @@ void RTXGIDDGI::renderUI(Gui::Widgets& widgets)
             }
         }
     }
+        }
     if (widgets.checkbox("Indirect only", options.indirectOnly)) p["indirectOnly"] = options.indirectOnly;
     if (wrcActive())
     {

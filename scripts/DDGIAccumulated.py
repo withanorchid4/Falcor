@@ -12,7 +12,8 @@ def render_graph_DDGIAccumulated(mode='full', interactive=False, world_cache=Fal
     for c in ['vbuffer','viewW','mvec']:g.addEdge('Visibility.'+c,name+'.'+c)
     output=name+'.color'
     if mode=='half' or interactive:
-        g.addPass(createPass('DDGIReconstruct',{}),'Reconstruct')
+        g.addPass(createPass('DDGIReconstruct',{'completedColorKey':name+'.completedColor'}),'Reconstruct')
+        g.addEdge(name+'.color','Reconstruct.completedColor')
         for c in ['diffuse','specular']:
             g.addEdge(name+'.'+c+'RadianceHitDist','Reconstruct.'+c)
             g.addEdge(name+'.'+c+'Reflectance','Reconstruct.'+c+'Reflectance')
@@ -20,7 +21,7 @@ def render_graph_DDGIAccumulated(mode='full', interactive=False, world_cache=Fal
         g.addEdge('Visibility.normW','Reconstruct.normal')
         g.addEdge('Visibility.linearZ','Reconstruct.depth')
         output='Reconstruct.color'
-    g.addPass(createPass('AccumulatePass',{'enabled':True,'autoReset':True,'precisionMode':'Single'}),'Accumulate')
+    g.addPass(createPass('AccumulatePass',{'enabled':True,'autoReset':True,'precisionMode':'Single','bypassDictionaryKey':name+'.rtdgiFiltered'}),'Accumulate')
     g.addPass(createPass('ToneMapper',{'autoExposure':False}),'Display')
     g.addEdge(output,'Accumulate.input');g.addEdge('Accumulate.output','Display.src')
     g.markOutput('Display.dst')

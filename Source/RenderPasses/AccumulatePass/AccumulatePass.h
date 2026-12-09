@@ -61,6 +61,7 @@ public:
     virtual bool onKeyEvent(const KeyboardEvent& keyEvent) override { return false; }
     virtual void onHotReload(HotReloadFlags reloaded) override;
 
+    uint32_t getAccumulatedFrameCount() const { return mFrameCount; }
     bool isEnabled() const { return mEnabled; }
     void setEnabled(bool enabled);
 
@@ -137,6 +138,9 @@ protected:
 
     /// True if accumulation is enabled.
     bool mEnabled = true;
+    // Opt-in producer protocol: bypass external accumulation without changing user preference.
+    std::string mBypassDictionaryKey;
+    bool mWasBypassed = false;
     /// Reset accumulation automatically upon scene changes and refresh flags.
     bool mAutoReset = true;
 

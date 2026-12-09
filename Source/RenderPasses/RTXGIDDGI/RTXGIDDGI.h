@@ -48,6 +48,25 @@ public:
     Properties getProbePipelineStats() const;
 
 private:
+    enum class FinalGatherMode : uint32_t { Traditional = 0, KajiyaRTDGI = 1 };
+    struct GatherPreferences
+    {
+        bool finalGather = false, halfResolutionGather = false, restirGather = false;
+        bool useRTXDI = true, useWRC = false, commonCacheGather = true;
+        bool gatherDiffuse = true, gatherSpecular = true;
+        template<typename T> void save(const T& o)
+        {
+            finalGather = o.finalGather; halfResolutionGather = o.halfResolutionGather; restirGather = o.restirGather;
+            useRTXDI = o.useRTXDI; useWRC = o.useWRC; commonCacheGather = o.commonCacheGather;
+            gatherDiffuse = o.gatherDiffuse; gatherSpecular = o.gatherSpecular;
+        }
+        template<typename T> void restore(T& o) const
+        {
+            o.finalGather = finalGather; o.halfResolutionGather = halfResolutionGather; o.restirGather = restirGather;
+            o.useRTXDI = useRTXDI; o.useWRC = useWRC; o.commonCacheGather = commonCacheGather;
+            o.gatherDiffuse = gatherDiffuse; o.gatherSpecular = gatherSpecular;
+        }
+    } mGatherPreferences;
     struct Options
     {
         uint3 counts = uint3(8, 6, 8);
@@ -152,6 +171,7 @@ private:
         uint32_t wrcCellsLod = 0; // 0 shows every occupied LOD.
         float wrcCellsOpacity = 0.65f;
     } mOptions;
+    bool renderFinalGatherModeUI(Gui::Widgets& gather, Properties& properties);
     struct RayProgram
     {
         ref<Program> program;

@@ -222,10 +222,13 @@ void RTXGIDDGI::renderWorldCacheUI(Gui::Widgets& widgets)
     }
     if(auto gather=widgets.group("Final gather",true))
     {
+        if (renderFinalGatherModeUI(gather, p))
+        {
         uint32_t resolution=o.halfResolutionGather?0u:1u;
         if(gather.dropdown("Resolution",{{0,"Half"},{1,"Full"}},resolution)) p["halfResolutionGather"]=resolution==0;
         if(gather.checkbox("Jitter sample position",o.jitterHalfGather)) p["jitterHalfGather"]=o.jitterHalfGather;
         gather.text("Same FG and reconstruction as DDGI. ReSTIR disabled.");
+        }
     }
     if(!p.empty()) setProperties(p);
 }

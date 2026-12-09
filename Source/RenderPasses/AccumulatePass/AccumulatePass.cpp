@@ -33,6 +33,7 @@ static void regAccumulatePass(pybind11::module& m)
     pybind11::class_<AccumulatePass, RenderPass, ref<AccumulatePass>> pass(m, "AccumulatePass");
     pass.def_property("enabled", &AccumulatePass::isEnabled, &AccumulatePass::setEnabled);
     pass.def("reset", &AccumulatePass::reset);
+    pass.def_property_readonly("accumulatedFrameCount", &AccumulatePass::getAccumulatedFrameCount);
 }
 
 extern "C" FALCOR_API_EXPORT void registerPlugin(Falcor::PluginRegistry& registry)
@@ -64,7 +65,9 @@ AccumulatePass::AccumulatePass(ref<Device> pDevice, const Properties& props) : R
     // Deserialize pass from dictionary.
     for (const auto& [key, value] : props)
     {
-        if (key == kEnabled)
+        if (key == "bypassDictionaryKey")
+            mBypassDictionaryKey = value.operator std::string();
+        else if (key == kEnabled)
             mEnabled = value;
         else if (key == kOutputFormat)
             mOutputFormat = value;
@@ -98,6 +101,7 @@ Properties AccumulatePass::getProperties() const
 {
     Properties props;
     props[kEnabled] = mEnabled;
+    props["bypassDictionaryKey"] = mBypassDictionaryKey;
     if (mOutputFormat != ResourceFormat::Unknown)
         props[kOutputFormat] = mOutputFormat;
     props[kOutputSize] = mOutputSizeSelection;
@@ -126,6 +130,17 @@ RenderPassReflection AccumulatePass::reflect(const CompileData& compileData)
 
 void AccumulatePass::execute(RenderContext* pRenderContext, const RenderData& renderData)
 {
+    const bool bypass = !mBypassDictionaryKey.empty() && renderData.getDictionary().getValue(mBypassDictionaryKey, false);
+    if (bypass != mWasBypassed) reset(); // Independent of autoReset and max-frame Stop.
+    mWasBypassed = bypass;
+    if (bypass)
+    {
+        auto source = renderData.getTexture(kInputChannel);
+        auto output = renderData.getTexture(kOutputChannel);
+        pRenderContext->blit(source->getSRV(0, 1, 0, 1), output->getRTV(0, 0, 1));
+        mUpdateFlags = IScene::UpdateFlags::None;
+        return;
+    }
     if (mAutoReset)
     {
         // Query refresh flags passed down from the application and other passes.

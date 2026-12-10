@@ -121,6 +121,31 @@ float3 commonCacheConsume(float3 queryOrigin, ShadingData sd, inout SampleGenera
 }
 #endif
 
+// Shared comparison seam: exactly one visible A->B segment. B emits and receives
+// local direct lighting only. No previous GI feedback or cache lookup is legal here.
+float3 comparisonHitRadiance(ShadingData sd, inout SampleGenerator sg)
+{
+    if (!sd.frontFacing && !sd.mtl.isDoubleSided()) return float3(0.f);
+    let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
+    float3 result = finiteRadiance(material.getProperties(sd).emission, 0u);
+    result += evaluateAnalyticDirect(sd, material, false, sg, 2u);
+    result += evaluateEmissiveDirect(sd, material, false, sg, 2u);
+#if USE_ENV_LIGHT
+    EnvMapSample light;
+    if (gEnvMapSampler.sample(sampleNext2D(sg), light) && light.pdf > 0.f && isfinite(light.pdf) && all(isfinite(light.dir)))
+    {
+        if (dot(sd.getOrientedFaceNormal(), light.dir) > kMinCosTheta)
+        {
+            float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, light.dir) >= 0.f ? sd.faceN : -sd.faceN);
+            if (traceShadow(origin, light.dir, FLT_MAX, 2u))
+                result += evaluateBRDFCosine(sd, material, light.dir, false, sg) * evaluateSafeEnvironment(light.dir) / light.pdf;
+        }
+    }
+#endif
+    result += comparisonDeltaDirect(sd, sg, 5u);
+    return finiteRadiance(result, 3u);
+}
+
 // Returns B's outgoing radiance before A's sampled BSDF weight. Legacy native
 // SHaRC may continue a path internally; do not replace it with a raw cache lookup.
 float3 finalGatherHitRadiance(float3 queryOrigin, ShadingData sd, float3 incidentDirection,

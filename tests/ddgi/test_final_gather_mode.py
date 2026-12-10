@@ -70,15 +70,15 @@ class FinalGatherModeContracts(unittest.TestCase):
         self.assertIn('Conflicting final gather modes.', body)
         self.assertIn('!next.amdGI12 && !next.rasterProbeUpdate', body)
         self.assertIn('mKajiyaRTDGI = {};', body)
-        self.assertIn('if (mOptions.kajiyaRTDGI || mOptions.screenProbeGather) mGatherPreferences.restore(next)', body)
-        self.assertIn('p["finalGatherMode"] = mOptions.screenProbeGather ? "ScreenProbeGather" : mOptions.kajiyaRTDGI', HOST)
+        self.assertIn('if (mOptions.kajiyaRTDGI || mOptions.screenProbeGather || mOptions.lumenScreenProbeGather) mGatherPreferences.restore(next)', body)
+        self.assertIn('p["finalGatherMode"] = mOptions.lumenScreenProbeGather ? "LumenScreenProbeGather" : mOptions.screenProbeGather ? "ScreenProbeGather" : mOptions.kajiyaRTDGI', HOST)
         self.assertIn('p["gatherSpecular"] = mGatherPreferences.gatherSpecular', HOST)
 
     def test_protocol_is_opt_in_and_published_every_execute(self):
         body = HOST[HOST.index('void RTXGIDDGI::execute'):]
-        self.assertIn('data.getDictionary()[getName() + ".completedColor"] = mOptions.kajiyaRTDGI || mOptions.screenProbeGather;', body)
+        self.assertIn('data.getDictionary()[getName() + ".completedColor"] = mOptions.kajiyaRTDGI || mOptions.screenProbeGather || mOptions.lumenScreenProbeGather;', body)
         self.assertLess(body.index('".rtdgiFiltered"] = false'), body.index('if (!mpScene || !mSupported)'))
-        self.assertLess(body.index('executeKajiyaRTDGI(context, data);'), body.index('".rtdgiFiltered"] = true'))
+        self.assertLess(body.index('executeKajiyaRTDGI(context, data);'), body.index('".rtdgiFiltered"] = true', body.index('executeKajiyaRTDGI(context, data);')))
         accum = (ROOT / 'Source/RenderPasses/AccumulatePass/AccumulatePass.cpp').read_text()
         self.assertNotIn('Kajiya', accum)
         execute = accum[accum.index('void AccumulatePass::execute'):]
@@ -103,7 +103,7 @@ class FinalGatherModeContracts(unittest.TestCase):
         self.assertIn('mOptions.amdGI12 || mOptions.rasterProbeUpdate', ui)
         kj = ui[ui.index('if (mOptions.kajiya)'):ui.index('if (mOptions.worldCache)')]
         self.assertIn('renderFinalGatherModeUI(gather, p)', kj)
-        self.assertIn('!options.kajiyaRTDGI && !options.screenProbeGather && widgets.checkbox("Raster cubemap probe capture"', ui)
+        self.assertIn('!options.kajiyaRTDGI && !options.screenProbeGather && !options.lumenScreenProbeGather && widgets.checkbox("Raster cubemap probe capture"', ui)
         wc = (ROOT / 'Source/RenderPasses/RTXGIDDGI/LumenWorldCache.cpp').read_text()
         self.assertIn('if (renderFinalGatherModeUI(gather, p))', wc)
         self.assertEqual(ui.count('renderFinalGatherModeUI(gather, p)'), 2)

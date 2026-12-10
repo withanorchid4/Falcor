@@ -107,6 +107,24 @@ void amdGI12Count(uint slot)
 #ifndef KAJIYA_RTDGI
 #define KAJIYA_RTDGI 0
 #endif
+#ifndef LUMEN_SCREEN_PROBE_GATHER
+#define LUMEN_SCREEN_PROBE_GATHER 0
+#endif
+#ifndef FG_FIXED_DEPTH
+#define FG_FIXED_DEPTH 0
+#endif
+#ifndef FG_RAY_STATS
+#define FG_RAY_STATS 0
+#endif
+#if FG_RAY_STATS
+RWStructuredBuffer<uint> gGatherRayCounters;
+#endif
+void fgCountRay(uint category)
+{
+#if FG_RAY_STATS
+    InterlockedAdd(gGatherRayCounters[category], 1u);
+#endif
+}
 #ifndef SPLIT_HALF_GATHER
 #define SPLIT_HALF_GATHER 0
 #endif
@@ -319,7 +337,7 @@ float3 primaryRayDirection(uint2 pixel)
 #endif
 }
 
-bool traceShadow(float3 origin, float3 direction, float distance)
+bool traceShadow(float3 origin, float3 direction, float distance, uint rayCategory = 3u)
 {
     if (!all(isfinite(origin)) || !all(isfinite(direction)) || !isfinite(distance))
     {
@@ -327,6 +345,7 @@ bool traceShadow(float3 origin, float3 direction, float distance)
         return false;
     }
     if (distance <= 0.f) return false;
+    fgCountRay(rayCategory);
 #if DDGI_INLINE_SHADOW
     SceneRayQuery<1> rayQuery;
     return rayQuery.traceVisibilityRay(Ray(origin, direction, 0.f, distance));
@@ -380,7 +399,7 @@ float3 evaluateBRDFCosine(ShadingData sd, IMaterialInstance material, float3 dir
 // The probe captures diffuse outgoing radiance; its recursive term must not
 // contain a view-dependent specular lobe. At camera surfaces analytic direct
 // illumination can evaluate the complete material BRDF, as in MinimalPathTracer.
-float3 evaluateAnalyticDirect(ShadingData sd, IMaterialInstance material, bool diffuseOnly, inout SampleGenerator sg)
+float3 evaluateAnalyticDirect(ShadingData sd, IMaterialInstance material, bool diffuseOnly, inout SampleGenerator sg, uint rayCategory = 3u)
 {
 #if USE_ANALYTIC_LIGHTS
     uint lightCount = gScene.getLightCount();
@@ -390,7 +409,7 @@ float3 evaluateAnalyticDirect(ShadingData sd, IMaterialInstance material, bool d
     if (!sampleLight(sd.posW, gScene.getLight(lightIndex), sg, light)) return float3(0.f);
     if (dot(sd.getOrientedFaceNormal(), light.dir) <= kMinCosTheta) return float3(0.f);
     float3 origin = computeRayOrigin(sd.posW, dot(sd.faceN, light.dir) >= 0.f ? sd.faceN : -sd.faceN);
-    if (!traceShadow(origin, light.dir, light.distance)) return float3(0.f);
+    if (!traceShadow(origin, light.dir, light.distance, rayCategory)) return float3(0.f);
     float3 brdfCosine = evaluateBRDFCosine(sd, material, light.dir, diffuseOnly, sg);
     return finiteRadiance(brdfCosine * light.Li * float(lightCount), 1u);
 #else
@@ -398,7 +417,7 @@ float3 evaluateAnalyticDirect(ShadingData sd, IMaterialInstance material, bool d
 #endif
 }
 
-float3 evaluateEmissiveDirect(ShadingData sd, IMaterialInstance material, bool diffuseOnly, inout SampleGenerator sg)
+float3 evaluateEmissiveDirect(ShadingData sd, IMaterialInstance material, bool diffuseOnly, inout SampleGenerator sg, uint rayCategory = 3u)
 {
 #if USE_EMISSIVE_LIGHTS
     EmissiveUniformSampler emissiveSampler = {};
@@ -421,7 +440,7 @@ float3 evaluateEmissiveDirect(ShadingData sd, IMaterialInstance material, bool d
     float3 toLight = lightPosition - origin;
     float distance = length(toLight);
     if (!(distance > 0.f) || !isfinite(distance)) return float3(0.f);
-    if (!traceShadow(origin, toLight / distance, distance)) return float3(0.f);
+    if (!traceShadow(origin, toLight / distance, distance, rayCategory)) return float3(0.f);
     float3 brdfCosine = evaluateBRDFCosine(sd, material, light.dir, diffuseOnly, sg);
     return finiteRadiance(brdfCosine * (light.Le / light.pdf), 1u);
 #else
@@ -607,6 +626,39 @@ bool screenCacheLookup(ShadingData sd, out float3 radiance)
 #include "KajiyaTrace.slang"
 #endif
 
+// Delta BSDFs cannot be evaluated by light NEE. Their direct-light visibility
+// ray terminates at emission/environment and never follows another surface bounce.
+float3 comparisonDeltaDirect(ShadingData sd,inout SampleGenerator sg,uint rayCategory)
+{
+    if(sd.mtl.getMaterialType()!=MaterialType::Standard) return float3(0.f);
+    float3 result=0.f;
+    ShadingData mirror=sd;
+    mirror.mtl.setActiveLobes(mirror.mtl.getActiveLobes() & (uint)LobeType::DeltaReflection);
+    let delta=gScene.materials.getMaterialInstance(mirror,ExplicitLodTextureSampler(0.f),primaryMaterialHints());
+    BSDFSample sample={};
+    if((delta.getLobeTypes(mirror)&(uint)LobeType::DeltaReflection)!=0u && delta.sample(mirror,sg,sample,true) && any(sample.weight>0.f))
+    {
+        RayDesc ray; ray.Origin=computeRayOrigin(sd.posW,dot(sd.faceN,sample.wo)>=0.f?sd.faceN:-sd.faceN);
+        ray.Direction=sample.wo; ray.TMin=0.f; ray.TMax=1e4f;
+        ProbeRayPayload payload={};payload.hitT=-1.f;
+        fgCountRay(rayCategory);
+        TraceRay(gScene.rtAccel,RAY_FLAG_NONE,0xff,0,rayTypeCount,0,ray,payload);
+        float3 incident=0.f;
+        if(payload.hitT<0.f) incident=evaluateProbeMiss(sample.wo);
+        else
+        {
+            ShadingData b=loadTriangleSurface(HitInfo(payload.hit),sample.wo);
+            if(validSurface(b) && (b.frontFacing || b.mtl.isDoubleSided()))
+            {
+                let hitMaterial=gScene.materials.getMaterialInstance(b,ExplicitLodTextureSampler(0.f));
+                incident=hitMaterial.getProperties(b).emission;
+            }
+        }
+        result+=sample.weight*incident;
+    }
+    return finiteRadiance(result,3u);
+}
+
 #include "UnifiedFinalGather.slang"
 #ifndef SCREEN_PROBE_GATHER
 #define SCREEN_PROBE_GATHER 0
@@ -672,6 +724,26 @@ float3 gatherReflection(ShadingData primary, uint lobes, DDGIVolumeDescGPU volum
     return finiteRadiance(sample.weight * radiance, 3u);
 }
 
+// Common primary direct-specular composition for the two mature gathers.
+// Their GI estimators are diffuse only. Continuous lobes use light sampling;
+// delta reflection uses a BSDF ray to emission/environment, so no diffuse or
+// emitter contribution is counted twice and no MIS is needed between the two.
+float3 comparisonPrimarySpecular(ShadingData sd, inout SampleGenerator sg)
+{
+    if(sd.mtl.getMaterialType()!=MaterialType::Standard) return float3(0.f);
+    float3 result=0.f;
+    ShadingData glossy=sd;
+    glossy.mtl.setActiveLobes(glossy.mtl.getActiveLobes() & (uint)LobeType::SpecularReflection);
+    let material=gScene.materials.getMaterialInstance(glossy,ExplicitLodTextureSampler(0.f),primaryMaterialHints());
+    if((material.getLobeTypes(glossy)&(uint)LobeType::SpecularReflection)!=0u)
+    {
+        result+=evaluateEmissiveDirect(glossy,material,false,sg);
+        result+=evaluateEnvironmentDirect(glossy,material,false,sg,primaryMaterialHints());
+    }
+    result+=comparisonDeltaDirect(sd,sg,4u);
+    return finiteRadiance(result,3u);
+}
+
 // Two specialized entry points share the same estimator and random seeds.
 void shadePixel(uint2 pixel, bool gatherOnly)
 {
@@ -680,7 +752,7 @@ void shadePixel(uint2 pixel, bool gatherOnly)
     bool gatherPixel = !gHalfResolutionGather || (all((pixel & 1u) == gGatherOffset) && all(pixel / 2u < max(gFrameDim / 2u, uint2(1))));
     uint2 gatherOutputPixel = gHalfResolutionGather ? pixel / 2u : pixel;
     DDGIVolumeDescGPU volume = (DDGIVolumeDescGPU)0;
-#if !LUMEN_WORLD_CACHE && !SHARC_CACHE && !KAJIYA_CACHE && !AMD_GI12_CACHE
+#if !FG_FIXED_DEPTH && !LUMEN_WORLD_CACHE && !SHARC_CACHE && !KAJIYA_CACHE && !AMD_GI12_CACHE
     volume = UnpackDDGIVolumeDescGPU(DDGIVolumes[0]);
 #endif
     float3 direction = primaryRayDirection(pixel);
@@ -723,8 +795,11 @@ void shadePixel(uint2 pixel, bool gatherOnly)
             // adding emissive/environment NEE here without MIS would double count.
             color = finiteRadiance(properties.emission, 0u) + ((gFinalGather || (AMD_GI12_NATIVE_GATHER && gEnableGI)) ?
                 evaluateAnalyticDirect(sd, material, false, sg) : evaluateDirect(sd, material, false, sg, primaryMaterialHints()));
+#if FG_FIXED_DEPTH
+            color += comparisonPrimarySpecular(sd,sg);
+#endif
         }
-        if (!RESTIR_GATHER && !KAJIYA_RTDGI && !SCREEN_PROBE_GATHER && gEnableGI && validSurface(sd) && (gatherOnly || !SPLIT_HALF_GATHER))
+        if (!RESTIR_GATHER && !KAJIYA_RTDGI && !SCREEN_PROBE_GATHER && !LUMEN_SCREEN_PROBE_GATHER && gEnableGI && validSurface(sd) && (gatherOnly || !SPLIT_HALF_GATHER))
         {
             #if AMD_GI12_NATIVE_GATHER
             // Native SH contains incident radiance including sky/emitter hits.
@@ -864,3 +939,7 @@ void shadowTriangleAnyHit(inout ShadowRayPayload payload, BuiltInTriangleInterse
 #if LUMEN_WORLD_CACHE
 #include "LumenWorldCacheTrace.slang"
 #endif
+
+#include "LumenScreenProbeGather.slang"
+
+#include "FixedDepthComparison.slang"

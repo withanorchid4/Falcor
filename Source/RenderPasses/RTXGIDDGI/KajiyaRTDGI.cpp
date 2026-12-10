@@ -83,6 +83,7 @@ void RTXGIDDGI::bindKajiyaRTDGI(const ShaderVar& root)
     auto& k = mKajiyaRTDGI;
     auto cb = root["KajiyaRTDGICB"];
     cb["gKrtDim"] = k.dim; cb["gKrtHalfDim"] = (k.dim + uint2(1)) / 2u;
+    cb["gKrtAOEnabled"] = mOptions.kajiyaRTDGIAO;
     cb["gKrtFrame"] = k.frame; cb["gKrtValid"] = k.valid; cb["gKrtPass"] = k.pass;
     cb["gKrtViewProj"] = mpScene->getCamera()->getViewProjMatrix();
     cb["gKrtPreviousViewProj"] = k.previousViewProj;
@@ -112,9 +113,9 @@ void RTXGIDDGI::bindKajiyaRTDGI(const ShaderVar& root)
     root["gKrtMoments"] = k.moments[read]; root["gKrtMomentsOut"] = k.moments[write];
     root["gKrtReprojected"] = k.reprojected; root["gKrtResolved"] = k.resolved; root["gKrtFiltered"] = k.filtered;
     root["gKrtSpatialFiltered"] = k.spatialFiltered;
-    root["gKrtAORaw"] = k.aoRaw; root["gKrtAOFiltered"] = k.aoFiltered;
-    root["gKrtAOFull"] = k.aoFull; root["gKrtAOFinal"] = k.aoFinal;
-    root["gKrtAOHistory"] = k.aoHistory[read]; root["gKrtAOHistoryOut"] = k.aoHistory[write];
+    root["gKrtAORaw"] = mOptions.kajiyaRTDGIAO ? k.aoRaw : ref<Texture>(); root["gKrtAOFiltered"] = mOptions.kajiyaRTDGIAO ? k.aoFiltered : ref<Texture>();
+    root["gKrtAOFull"] = mOptions.kajiyaRTDGIAO ? k.aoFull : ref<Texture>(); root["gKrtAOFinal"] = mOptions.kajiyaRTDGIAO ? k.aoFinal : ref<Texture>();
+    root["gKrtAOHistory"] = mOptions.kajiyaRTDGIAO ? k.aoHistory[read] : ref<Texture>(); root["gKrtAOHistoryOut"] = mOptions.kajiyaRTDGIAO ? k.aoHistory[write] : ref<Texture>();
     root["gKrtReprojection"] = k.reprojection;
     root["gKrtInvalidityHistory"] = k.invalidity[read]; root["gKrtInvalidityOut"] = k.invalidity[write];
 }
@@ -149,6 +150,7 @@ void RTXGIDDGI::executeKajiyaRTDGI(RenderContext* context, const RenderData& dat
     };
     { FALCOR_PROFILE(context, "KajiyaRTDGIBridge"); dispatch(k.bridge, k.dim, 15); }
     { FALCOR_PROFILE(context, "KajiyaRTDGIReprojectionMap"); dispatch(k.reprojectionMap, k.dim, 13); }
+    if (mOptions.kajiyaRTDGIAO)
     { FALCOR_PROFILE(context, "KajiyaRTDGIAO");
       dispatch(k.aoTrace, half, 9); dispatch(k.aoSpatial, half, 10);
       dispatch(k.aoUpsample, k.dim, 11); dispatch(k.aoTemporal, k.dim, 12); }

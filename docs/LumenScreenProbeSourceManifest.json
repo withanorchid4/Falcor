@@ -1,0 +1,32 @@
+{
+  "root": "C:\\workspace\\UnrealSource\\UE5.9",
+  "commit": "e284b862836b541ab5957e2f1bc82c957e964d49",
+  "version": "5.9.0",
+  "files": {
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeCommon.ush": "7da63b360f9c5e9c540d21a5e32a1374324cfcba4c171694e2779aec50a0a84e",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeDebug.usf": "9200f3239736508d04b57300957b9b8e93cd6757926f5d4cf356831a735f867e",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeFiltering.usf": "7c775c0ad1b9ff9e69610accbf5a5325f8519c643058761b552758ca7709467f",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeGather.usf": "fcdafcbeba076bb00adaf45a9fbf82057100405dbb971d880226202cddc18528",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeGatherScreenData.usf": "806d9587cc7a3350ed9a38ff1c75b6a06d1b0c4daa017c3007e8946dcfcce1b9",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeGatherTemporal.usf": "bd8206612b4b374ffb3037810908bd9a844fd374d0c707fb7d4071c3527c54c2",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeGatherTemporal.ush": "3b7e2f14ff35891dcce3d4c27c2356c93f1120c64d94935594899439dfcb1de8",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeHardwareRayTracing.usf": "dd85cf217ac560fa407fd4882f760a6877427ee0f20af47286f91b40af0dc306",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeImportanceSampling.usf": "0bfd4460331104f5108a4318b16217650f40c122321d66740a767d984f6731dc",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeImportanceSamplingShared.ush": "807539d9a5aa281bd454a30db3f2555d6a60ab825c09618841e14391c686cc4b",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeTileClassication.ush": "4284f8f124c7786f4e8781fbd0922c5dcbc0d79baf0dff6d9814b0f5368eb39a",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeTracing.usf": "28e2ef1d3e857f5d63f0ae36f7c82b130dd26af180ea47494f637bf88067fff6",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeTracingCommon.ush": "e00eb28a810241c1b9349e736c1c83bf0fbe50e34e832e72fc05fbf994c668d9",
+    "Engine/Shaders/Private/Lumen/LumenShortRangeAOHardwareRayTracing.usf": "bcebf91ffbf99f91e2b02863e6c8a94651fbea6dd434d0de196c0e6581475e31",
+    "Engine/Shaders/Private/MonteCarlo.ush": "9c3bb4ddb23a2c1f7b02a09a58efd32c5b5e5f4e77f2d439fff9b50887d92d5b",
+    "Engine/Shaders/Private/RayTracing/RayTracingCommon.ush": "fb92e3e656393d74abe6495b168ddac96066551c5fdb7b749198f8b2008c1199",
+    "Engine/Shaders/Private/SHCommon.ush": "8bbe36705571af817f28d9b47584138d2b73cf33071dd3a1e55a4554f77a1067",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeFiltering.cpp": "63c20986153bdf7ba5dc5563532fdf5fd9ff0495852c93dccb63ab63a9e6cdbe",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeGather.cpp": "a79df8ff7ba2ef875c03d0f27b91a85faead681e23f4b2c228ea022358ea3464",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeGather.h": "f2207391161b5bf9e5df6b3e21a5b5065bc779b78949f4f43013d0fc0ed18bd6",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeHardwareRayTracing.cpp": "4b74d1f7a9df58ed58b933041ba09bb49fd6d280adf1f89eb80a65ba23b7c5c2",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeImportanceSampling.cpp": "f6bbfb893f9ed420a28b2657e88eaacf5c973fd3ffc08624b6f94867e4001b3f",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeTracing.cpp": "386d415180a4aa424c6d7a29adf17d706aa19266f35a7f792ac38bfb86ff0708",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenSpaceBentNormal.cpp": "c84c31c2b9aca3b8448a16dbe3b8a14d3d974b847459dc26700eb5663ca3a3e5",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenShortRangeAOHardwareRayTracing.cpp": "9e4cd96f8d4227735447569dee36124a53a241ca48317e190f3c6d3c4b4d59e8"
+  }
+}

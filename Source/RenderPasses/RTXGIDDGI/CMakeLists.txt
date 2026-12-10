@@ -53,6 +53,10 @@ target_sources(RTXGIDDGI PRIVATE
     DDGIReconstruct.h
     DDGIReconstruct.cs.slang
     ReSTIRGather.slang
+    FixedDepthComparison.cpp
+    FixedDepthComparison.slang
+    LumenScreenProbeGather.cpp
+    LumenScreenProbeGather.slang
     ScreenProbeGather.slang
     UnifiedFinalGather.slang
     RTXGIDDGI.rt.slang

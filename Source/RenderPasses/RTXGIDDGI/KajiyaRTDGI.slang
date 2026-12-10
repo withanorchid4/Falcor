@@ -31,6 +31,7 @@ cbuffer KajiyaRTDGICB
     uint gKrtFrame;
     uint gKrtPass;
     bool gKrtValid;
+    bool gKrtAOEnabled;
     float4x4 gKrtViewProj;
     float4x4 gKrtPreviousViewProj;
     float4x4 gKrtPreviousView;
@@ -74,6 +75,7 @@ Texture2D<float> gKrtOcclusion;
 #endif
 float krtOcclusion(uint2 p)
 {
+    if (!gKrtAOEnabled) return 1.f; // Also bypass an external occlusion override.
 #if KAJIYA_RTDGI_OCCLUSION
     return saturate(gKrtOcclusion[p]);
 #else
@@ -175,6 +177,7 @@ float3 krtAnalyticDirect(ShadingData sd,IMaterialInstance material,inout SampleG
         if(endpoint<=1e-4f) continue;
         RayDesc ray; ray.Origin=sd.posW; ray.Direction=light.dir; ray.TMin=1e-4f; ray.TMax=endpoint;
         ShadowRayPayload payload={}; payload.visible=false;
+        fgCountRay(2u);
         TraceRay(gScene.rtAccel,RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH|RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,0xff,1,rayTypeCount,1,ray,payload);
         if(payload.visible) result+=evaluateBRDFCosine(sd,material,light.dir,true,sg)*light.Li;
     }
@@ -207,6 +210,7 @@ float3 krtTriangleDirect(ShadingData sd,float3 rho,uint2 tracePixel,bool validat
         if(!(toPsa>0.f)) continue; // Native to_psa > 0 test precedes visibility.
         RayDesc ray; ray.Origin=sd.posW; ray.Direction=direction; ray.TMin=1e-3f; ray.TMax=deltaLength-2e-3f;
         ShadowRayPayload payload={}; payload.visible=false;
+        fgCountRay(2u);
         TraceRay(gScene.rtAccel,RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH|RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,0xff,1,rayTypeCount,1,ray,payload);
         if(payload.visible) result+=gScene.materials.evalEmissive(tri.materialID,tri.getTexCoord(bary))*toPsa;
     }
@@ -215,6 +219,9 @@ float3 krtTriangleDirect(ShadingData sd,float3 rho,uint2 tracePixel,bool validat
 }
 float3 krtHitRadiance(float3 origin, ShadingData b, HitInfo hit, float3 direction, float distance, uint2 tracePixel,bool validation,inout SampleGenerator sg)
 {
+#if FG_FIXED_DEPTH
+    return comparisonHitRadiance(b, sg);
+#else
 #if KAJIYA_CACHE
     // Match the native two-sided GBuffer policy before constructing either branch.
     b.mtl.setDoubleSided(true);
@@ -253,7 +260,9 @@ float3 krtHitRadiance(float3 origin, ShadingData b, HitInfo hit, float3 directio
     return finalGatherHitRadiance(origin,b,direction,distance,float3(1.f),
         (uint)LobeType::DiffuseReflection,UnpackDDGIVolumeDescGPU(DDGIVolumes[0]),sg);
 #endif
+#endif
 }
+
 KrtSample krtTrace(float3 origin, float3 direction, float maxDistance,uint2 tracePixel,bool validation,inout SampleGenerator sg)
 {
     KrtSample r = {};
@@ -262,6 +271,7 @@ KrtSample krtTrace(float3 origin, float3 direction, float maxDistance,uint2 trac
     r.normalW.xyz = -direction;
     RayDesc ray; ray.Origin=origin; ray.Direction=direction; ray.TMin=0.f; ray.TMax=maxDistance;
     ProbeRayPayload payload={}; payload.hitT=-1.f;
+    fgCountRay(validation ? 1u : 0u);
     TraceRay(gScene.rtAccel,RAY_FLAG_NONE,0xff,0,rayTypeCount,0,ray,payload);
     if (payload.hitT<0.f)
         r.radiance.xyz = maxDistance>=1e4f ? evaluateProbeMiss(direction) : float3(0.f);
@@ -270,7 +280,7 @@ KrtSample krtTrace(float3 origin, float3 direction, float maxDistance,uint2 trac
         ShadingData b=loadTriangleSurface(HitInfo(payload.hit),direction);
         if (validSurface(b))
         {
-#if KAJIYA_CACHE
+#if KAJIYA_CACHE && !FG_FIXED_DEPTH
             b.mtl.setDoubleSided(true);
 #endif
             let material=gScene.materials.getMaterialInstance(b,ExplicitLodTextureSampler(0.f));

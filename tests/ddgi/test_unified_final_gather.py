@@ -58,7 +58,7 @@ class UnifiedFinalGatherContract(unittest.TestCase):
         self.assertIn('UnifiedFinalGather.slang', (SOURCE / 'CMakeLists.txt').read_text())
 
     def test_camera_sampling_miss_and_native_amd_stay_outside_adapter(self):
-        gather = SHADER.split('float3 gatherReflection(', 1)[1].split('// Two specialized', 1)[0]
+        gather = SHADER.split('float3 gatherReflection(', 1)[1].split('// Common primary direct-specular', 1)[0]
         self.assertEqual(gather.count('source.sample('), 1)
         self.assertEqual(gather.count('TraceRay('), 1)
         self.assertIn('radiance = evaluateProbeMiss(sample.wo);', gather)

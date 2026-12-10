@@ -34,6 +34,11 @@ expand its fidelity or geometry coverage.
   color clamp or FP16 feedback. Static/offline factories retain progressive sums.
   Budget edits reset accumulation. See
   [placement details and limitations](ScreenProbeGather.txt).
+- **Lumen Screen Probe Gather** is the fourth, independently filtered directional
+  probe path. It uses shared hardware tracing and fixed-depth hit lighting for the
+  mature comparison. See [source mapping, comparison contract and validation](LumenScreenProbeGather.md).
+  `comparisonLighting=True` selects the same lighting for Kajiya RTDGI, with shared
+  primary direct-light temporal filtering; its legacy cache lighting remains available.
 
 Use the existing pass instance, not `graph.updatePass()` (which recreates it):
 

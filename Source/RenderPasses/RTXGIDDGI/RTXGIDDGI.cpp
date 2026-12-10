@@ -24,6 +24,7 @@ const ChannelList kInputs = {
     {"vbuffer", "gVBuffer", "Camera surface visibility"},
     {"viewW", "gViewW", "Camera view direction", true},
     {"mvec", "gMotionVectors", "Screen-space motion vectors (optional)", true},
+    {"mvecW", "gLspMotionW", "World-space motion for Screen Probe history validation", true},
     {"rtdgiOcclusion", "gKrtOcclusion", "RTDGI AO visibility: 1 open, 0 occluded (optional, default 1)", true},
     {"directLighting", "gDirectLighting", "External direct lighting including emission and background (RTXDI)", true},
 };
@@ -189,9 +190,13 @@ Properties RTXGIDDGI::getProperties() const
     p["wrcCellsXRay"] = mOptions.wrcCellsXRay;
     p["wrcCellsLod"] = mOptions.wrcCellsLod;
     p["wrcCellsOpacity"] = mOptions.wrcCellsOpacity;
-    p["finalGatherMode"] = mOptions.screenProbeGather ? "ScreenProbeGather" : mOptions.kajiyaRTDGI ? "KajiyaRTDGI" : "Traditional";
+    p["finalGatherMode"] = mOptions.lumenScreenProbeGather ? "LumenScreenProbeGather" : mOptions.screenProbeGather ? "ScreenProbeGather" : mOptions.kajiyaRTDGI ? "KajiyaRTDGI" : "Traditional";
+    p["comparisonLighting"] = mOptions.comparisonLighting;
+    p["kajiyaRTDGIAO"] = mOptions.kajiyaRTDGIAO;
+    p["lumenScreenProbeAO"] = mOptions.lumenScreenProbeAO;
+    p["gatherRayStats"] = mOptions.gatherRayStats;
     p["screenProbeAdaptiveAllocationFraction"] = mOptions.screenProbeAdaptiveAllocationFraction;
-    if (mOptions.kajiyaRTDGI || mOptions.screenProbeGather)
+    if (mOptions.kajiyaRTDGI || mOptions.screenProbeGather || mOptions.lumenScreenProbeGather)
     {
         p["finalGather"] = mGatherPreferences.finalGather;
         p["halfResolutionGather"] = mGatherPreferences.halfResolutionGather;
@@ -209,13 +214,14 @@ void RTXGIDDGI::setProperties(const Properties& properties)
 {
     Options next = mOptions;
     // Edit saved traditional preferences, never the forced RTDGI effective values.
-    if (mOptions.kajiyaRTDGI || mOptions.screenProbeGather) mGatherPreferences.restore(next);
+    if (mOptions.kajiyaRTDGI || mOptions.screenProbeGather || mOptions.lumenScreenProbeGather) mGatherPreferences.restore(next);
     if (properties.has("finalGatherMode"))
     {
         const std::string mode = properties["finalGatherMode"];
-        FALCOR_CHECK(mode == "Traditional" || mode == "KajiyaRTDGI" || mode == "ScreenProbeGather", "Unknown finalGatherMode '{}'.", mode);
+        FALCOR_CHECK(mode == "Traditional" || mode == "KajiyaRTDGI" || mode == "ScreenProbeGather" || mode == "LumenScreenProbeGather", "Unknown finalGatherMode '{}'.", mode);
         next.kajiyaRTDGI = mode == "KajiyaRTDGI";
         next.screenProbeGather = mode == "ScreenProbeGather";
+        next.lumenScreenProbeGather = mode == "LumenScreenProbeGather";
         if (properties.has("kajiyaRTDGI"))
             FALCOR_CHECK(bool(properties["kajiyaRTDGI"]) == next.kajiyaRTDGI, "Conflicting final gather modes.");
     }
@@ -306,8 +312,12 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         else if (name == "restirSpatialPasses") next.restirSpatialPasses = value;
         else if (name == "restirIntegrateRadius") next.restirIntegrateRadius = value;
         else if (name == "restirFullResolution") next.restirFullResolution = value;
-        else if (name == "kajiyaRTDGI") { next.kajiyaRTDGI = value; if (next.kajiyaRTDGI) next.screenProbeGather = false; }
+        else if (name == "kajiyaRTDGI") { next.kajiyaRTDGI = value; if (next.kajiyaRTDGI) { next.screenProbeGather = false; next.lumenScreenProbeGather = false; } }
         else if (name == "finalGatherMode") {} // Parsed before iteration; dictionary order is unspecified.
+        else if (name == "kajiyaRTDGIAO") next.kajiyaRTDGIAO = value;
+        else if (name == "lumenScreenProbeAO") next.lumenScreenProbeAO = value;
+        else if (name == "comparisonLighting") next.comparisonLighting = value;
+        else if (name == "gatherRayStats") next.gatherRayStats = value;
         else if (name == "screenProbeAdaptiveAllocationFraction") next.screenProbeAdaptiveAllocationFraction = value;
         else if (name == "restirGather") next.restirGather = value;
         else if (name == "restirHistoryLength") next.restirHistoryLength = value;
@@ -345,7 +355,7 @@ void RTXGIDDGI::setProperties(const Properties& properties)
     FALCOR_CHECK(std::isfinite(next.screenProbeAdaptiveAllocationFraction) && next.screenProbeAdaptiveAllocationFraction >= 0.f &&
         next.screenProbeAdaptiveAllocationFraction <= 8.f, "Adaptive screen-probe allocation fraction must be 0..8.");
     preferences.save(next);
-    if (next.kajiyaRTDGI || next.screenProbeGather)
+    if (next.kajiyaRTDGI || next.screenProbeGather || next.lumenScreenProbeGather)
     {
         FALCOR_CHECK(!next.amdGI12 && !next.rasterProbeUpdate, "Dedicated screen gathers do not support AMD GI12 or raster probe update.");
         next.finalGather = true; next.halfResolutionGather = false; next.restirGather = false;
@@ -482,7 +492,7 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         next.halfResolutionGather = false; // Dedicated half-res reservoirs resolve directly to full resolution.
         next.useWRC = false;
     }
-    if (next.kajiyaRTDGI != mOptions.kajiyaRTDGI || next.screenProbeGather != mOptions.screenProbeGather)
+    if (next.kajiyaRTDGI != mOptions.kajiyaRTDGI || next.screenProbeGather != mOptions.screenProbeGather || next.lumenScreenProbeGather != mOptions.lumenScreenProbeGather)
     {
         ++mGatherMethodEpoch;
         mpScreenProbeIrradiance = mpScreenProbeData = mpScreenProbeMap8 = mpScreenProbeMap4 = mpScreenProbeCounters = nullptr;
@@ -492,11 +502,34 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         mScreenProbeTrace = {}; mScreenProbeResolve = {};
         // Release dedicated screen history on exit; no GI pass/scene reconstruction.
         mKajiyaRTDGI = {};
+        mLumenScreenProbe = {};
+        mComparisonDirectState = {};
+        const bool wasFixed = fixedDepthGather();
+        const bool willBeFixed = next.lumenScreenProbeGather || (next.kajiyaRTDGI && next.comparisonLighting);
+        if (wasFixed && !willBeFixed) mResetPending = mReallocate = mWorldCacheReset = mKjReset = true;
         mRestirResetPending = true;
         mRebuildPrograms = true;
         requestRecompile();
     }
-    if (next.enableGI != mOptions.enableGI) mKajiyaRTDGI.reset = true;
+    if (next.comparisonLighting != mOptions.comparisonLighting)
+    {
+        ++mGatherMethodEpoch;
+        mKajiyaRTDGI.reset = true;
+        mLumenScreenProbe.reset = true;
+        const bool wasFixed = fixedDepthGather();
+        const bool willBeFixed = next.lumenScreenProbeGather || (next.kajiyaRTDGI && next.comparisonLighting);
+        if (wasFixed && !willBeFixed) mResetPending = mReallocate = mWorldCacheReset = mKjReset = true;
+        mOptionsChanged = true; mRebuildPrograms = true;
+    }
+    if (next.kajiyaRTDGIAO != mOptions.kajiyaRTDGIAO) mKajiyaRTDGI.reset = true;
+    if (next.lumenScreenProbeAO != mOptions.lumenScreenProbeAO) mLumenScreenProbe.reset = true;
+    if ((next.kajiyaRTDGI && next.kajiyaRTDGIAO != mOptions.kajiyaRTDGIAO) ||
+        (next.lumenScreenProbeGather && next.lumenScreenProbeAO != mOptions.lumenScreenProbeAO))
+    {
+        ++mGatherMethodEpoch;
+        mOptionsChanged = true;
+    }
+    if (next.enableGI != mOptions.enableGI) { mKajiyaRTDGI.reset = true; mLumenScreenProbe.reset = true; mComparisonDirectState.reset = true; }
     if (next.screenProbeAdaptiveAllocationFraction != mOptions.screenProbeAdaptiveAllocationFraction)
     {
         // Also reset external accumulation when autoReset is off or capped.
@@ -504,7 +537,7 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         mOptionsChanged = true;
         mpScreenProbeIrradiance = nullptr;
     }
-    if (refreshLighting) mKajiyaRTDGI.reset = true;
+    if (refreshLighting) { mKajiyaRTDGI.reset = true; mLumenScreenProbe.reset = true; mComparisonDirectState.reset = true; }
     // Compare normalized options: native gather may force half/FG off above.
     if (next.halfResolutionGather != mOptions.halfResolutionGather || next.restirGather != mOptions.restirGather ||
         next.finalGather != mOptions.finalGather || next.enableGI != mOptions.enableGI ||
@@ -547,6 +580,8 @@ void RTXGIDDGI::setScene(RenderContext* context, const ref<Scene>& scene)
     mKjReset = true;
     mKajiyaRTDGI.reset = true;
     mKajiyaRTDGI.valid = false;
+    mLumenScreenProbe = {};
+        mComparisonDirectState = {};
     mpRestirInitial = mpRestirTemporal = mpRestirSpatial = mpRestirHistory = nullptr;
     mRestirHistoryValid = false;
     mRestirResetPending = true;
@@ -598,6 +633,7 @@ void RTXGIDDGI::onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags
         U::RenderSettingsChanged | U::RecompileNeeded;
     if (is_set(flags, cacheChanges))
     {
+        if (is_set(flags, U::GeometryMoved | U::LightIntensityChanged | U::LightPropertiesChanged | U::LightsMoved | U::EnvMapPropertiesChanged)) mComparisonDirectState.reset = true;
         mWrcResetPending = true;
         const auto hardChanges = U::GeometryMoved | U::MeshesChanged | U::SceneGraphChanged | U::GeometryChanged |
             U::LightCountChanged | U::LightCollectionChanged | U::MaterialsChanged | U::EmissiveMaterialsChanged |
@@ -611,7 +647,7 @@ void RTXGIDDGI::onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags
     const auto rtdgiHardChanges = U::MeshesChanged | U::SceneGraphChanged | U::GeometryChanged |
         U::LightCountChanged | U::LightCollectionChanged | U::MaterialsChanged | U::EmissiveMaterialsChanged |
         U::EnvMapChanged | U::RenderSettingsChanged | U::RecompileNeeded | U::CameraSwitched;
-    if (is_set(flags, rtdgiHardChanges)) mKajiyaRTDGI.reset = true;
+    if (is_set(flags, rtdgiHardChanges)) { mKajiyaRTDGI.reset = true; mLumenScreenProbe.reset = true; mComparisonDirectState.reset = true; }
     // Camera motion is reprojected. Invalidate cached radiance on lighting/geometry/material edits.
     if (is_set(flags, cacheChanges | U::CameraSwitched)) mRestirResetPending = true;
     // Camera::History is reported as CameraPropertiesChanged one frame after a
@@ -646,6 +682,8 @@ void RTXGIDDGI::buildRayProgram(RayProgram& ray, const char* shader, const char*
     auto defines = mpScene->getSceneDefines();
     defines.add(mpSampleGenerator->getDefines());
     defines.add("PAD_RANDOM_NUMBERS", "0");
+    defines.add("FG_FIXED_DEPTH", fixedDepthGather() ? "1" : "0");
+    defines.add("LUMEN_SCREEN_PROBE_GATHER", mOptions.lumenScreenProbeGather ? "1" : "0");
     defines.add("SCREEN_PROBE_GATHER", mOptions.screenProbeGather ? "1" : "0");
     ray.program = Program::create(mpDevice, desc, defines);
     ray.program->setTypeConformances(mpScene->getTypeConformances());
@@ -654,7 +692,8 @@ void RTXGIDDGI::buildRayProgram(RayProgram& ray, const char* shader, const char*
     // Native RTDGI kernels are compute, not raygeneration emulations. The common
     // library keeps the scene/material bridge identical across the two pipelines.
     const std::string name(entry);
-    if (name.rfind("kjRtdgi", 0) == 0 && name != "kjRtdgiValidate" && name != "kjRtdgiCandidate")
+    if ((name.rfind("kjRtdgi", 0) == 0 && name != "kjRtdgiValidate" && name != "kjRtdgiCandidate") ||
+        (name.rfind("lsp", 0) == 0 && name != "lspTrace" && name != "lspShortAO") || name == "fgComparisonDirect")
     {
         ProgramDesc computeDesc;
         computeDesc.setShaderModel(ShaderModel::SM6_6);
@@ -662,7 +701,7 @@ void RTXGIDDGI::buildRayProgram(RayProgram& ray, const char* shader, const char*
         computeDesc.addShaderLibrary(shader).csEntry(entry);
         computeDesc.addTypeConformances(mpScene->getTypeConformances());
         auto computeDefines = defines;
-        computeDefines.add("KAJIYA_RTDGI", "1");
+        computeDefines.add("KAJIYA_RTDGI", mOptions.kajiyaRTDGI ? "1" : "0");
         computeDefines.add("KAJIYA_CACHE", mOptions.kajiya ? "1" : "0");
         computeDefines.add("LUMEN_WORLD_CACHE", mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya ? "1" : "0");
         computeDefines.add("SHARC_CACHE", mOptions.sharc ? "1" : "0");
@@ -683,6 +722,18 @@ void RTXGIDDGI::createPrograms()
     buildRayProgram(mTrace, kRayShader, "traceProbes");
     buildRayProgram(mRender, kRayShader, "render");
     buildRayProgram(mHalfGather, kRayShader, "gatherHalf");
+    if (fixedDepthGather()) buildRayProgram(mComparisonDirect, kRayShader, "fgComparisonDirect");
+    if (mOptions.lumenScreenProbeGather)
+    {
+        auto& l = mLumenScreenProbe;
+        buildRayProgram(l.place, kRayShader, "lspPlace"); buildRayProgram(l.mark, kRayShader, "lspMark");
+        buildRayProgram(l.spawn, kRayShader, "lspSpawn"); buildRayProgram(l.args, kRayShader, "lspBuildArgs"); buildRayProgram(l.screenData, kRayShader, "lspScreenData");
+        buildRayProgram(l.importance, kRayShader, "lspImportance"); buildRayProgram(l.trace, kRayShader, "lspTrace"); buildRayProgram(l.shortAO, kRayShader, "lspShortAO"); buildRayProgram(l.aoUpsample, kRayShader, "lspAOUpsample");
+        buildRayProgram(l.scatter, kRayShader, "lspScatter"); buildRayProgram(l.spatial, kRayShader, "lspSpatial");
+        buildRayProgram(l.sh, kRayShader, "lspSH"); buildRayProgram(l.irradiance, kRayShader, "lspIrradiance"); buildRayProgram(l.integrate, kRayShader, "lspIntegrate");
+        buildRayProgram(l.temporal, kRayShader, "lspTemporal");
+        l.reset = true;
+    }
     if (mOptions.screenProbeGather)
     {
         buildRayProgram(mScreenProbePlace, kRayShader, "screenProbePlace");
@@ -1140,13 +1191,13 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     bool mathChanged = ray.program->addDefine("DDGI_HOIST_NORMAL_OCT",mOptions.hoistNormalOct ? "1" : "0");
     mathChanged |= ray.program->addDefine("DDGI_SKIP_DIRECTION_NORMALIZE",mOptions.skipDirectionNormalize ? "1" : "0");
     bool tetraChanged = ray.program->addDefine("DDGI_TETRAHEDRAL", mOptions.tetrahedralInterpolation ? "1" : "0");
-    bool changed = ray.program->addDefine("LUMEN_WORLD_CACHE", mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && !mOptions.amdGI12 ? "1" : "0");
+    bool changed = ray.program->addDefine("LUMEN_WORLD_CACHE", !fixedDepthGather() && mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && !mOptions.amdGI12 ? "1" : "0");
     changed |= tetraChanged || mathChanged || rasterChanged;
-    changed |= ray.program->addDefine("SHARC_CACHE", mOptions.sharc ? "1" : "0");
-    changed |= ray.program->addDefine("AMD_GI12_CACHE", mOptions.amdGI12 ? "1" : "0");
+    changed |= ray.program->addDefine("SHARC_CACHE", !fixedDepthGather() && mOptions.sharc ? "1" : "0");
+    changed |= ray.program->addDefine("AMD_GI12_CACHE", !fixedDepthGather() && mOptions.amdGI12 ? "1" : "0");
     changed |= ray.program->addDefine("AMD_GI12_NATIVE_GATHER", mOptions.amdGI12 && mOptions.amdGI12NativeGather ? "1" : "0");
     changed |= ray.program->addDefine("AMD_GI12_DIAGNOSTICS", mOptions.amdGI12 && mOptions.amdGI12Diagnostics ? "1" : "0");
-    changed |= ray.program->addDefine("KAJIYA_CACHE", mOptions.kajiya ? "1" : "0");
+    changed |= ray.program->addDefine("KAJIYA_CACHE", !fixedDepthGather() && mOptions.kajiya ? "1" : "0");
     changed |= ray.program->addDefine("KAJIYA_DIAGNOSTICS", mOptions.kajiyaDiagnostics ? "1" : "0");
     changed |= ray.program->addDefine("HASH_GRID_COMPACT", mOptions.sharcCompact ? "1" : "0");
     changed |= ray.program->addDefine("SHARC_LOCAL_ONLY_GATHER", mOptions.sharcLocalOnlyGather ? "1" : "0");
@@ -1172,6 +1223,10 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     changed |= ray.program->addDefine("OUTPUT_RESTIR_DEBUG", data.getTexture("restirDebug") ? "1" : "0");
     changed |= ray.program->addDefine("RESTIR_MOTION", data.getTexture("mvec") ? "1" : "0");
     changed |= ray.program->addDefine("RESTIR_GATHER", restirActive() ? "1" : "0");
+    changed |= ray.program->addDefine("LUMEN_SCREEN_PROBE_GATHER", mOptions.lumenScreenProbeGather ? "1" : "0");
+    changed |= ray.program->addDefine("LSP_WORLD_MOTION", data.getTexture("mvecW") ? "1" : "0");
+    changed |= ray.program->addDefine("FG_FIXED_DEPTH", fixedDepthGather() ? "1" : "0");
+    changed |= ray.program->addDefine("FG_RAY_STATS", mOptions.gatherRayStats ? "1" : "0");
     changed |= ray.program->addDefine("SCREEN_PROBE_GATHER", mOptions.screenProbeGather ? "1" : "0");
     changed |= ray.program->addDefine("KAJIYA_RTDGI", mOptions.kajiyaRTDGI ? "1" : "0");
     changed |= ray.program->addDefine("KAJIYA_RTDGI_OCCLUSION", data.getTexture("rtdgiOcclusion") ? "1" : "0");
@@ -1190,7 +1245,8 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     if (ray.compute && (changed || !ray.compute->getVars())) ray.compute->setVars(nullptr);
     auto root = ray.compute ? ray.compute->getRootVar() : ray.vars->getRootVar();
     if (ray.compute) mpSampleGenerator->bindShaderData(root);
-    if (mOptions.amdGI12) bindAmdGI12(root);
+    if (fixedDepthGather()) {} // No external cache bindings or maintenance in comparison mode.
+    else if (mOptions.amdGI12) bindAmdGI12(root);
     else if (mOptions.kajiya) bindKajiya(root);
     else if (mOptions.sharc) bindSharc(root);
     else if (mOptions.worldCache) bindWorldCache(root, &ray == &mWorldCacheTrace ? 2u : 0u);
@@ -1226,8 +1282,16 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     if (mOptions.kajiyaRTDGI)
     {
         bindKajiyaRTDGI(root);
-        if (data.getTexture("rtdgiOcclusion")) root["gKrtOcclusion"] = data.getTexture("rtdgiOcclusion");
+        if (data.getTexture("rtdgiOcclusion")) root["gKrtOcclusion"] = mOptions.kajiyaRTDGIAO ? data.getTexture("rtdgiOcclusion") : ref<Texture>();
         if (data.getTexture("mvec")) root["gMotionVectors"] = data.getTexture("mvec");
+    }
+    if (fixedDepthGather() && &ray == &mComparisonDirect) bindComparisonDirect(root);
+    if (mOptions.gatherRayStats) root["gGatherRayCounters"] = mpGatherRayCounters;
+    if (mOptions.lumenScreenProbeGather)
+    {
+        bindLumenScreenProbe(root, ray);
+        if (data.getTexture("mvec")) root["gLspMotion"] = data.getTexture("mvec");
+        if (data.getTexture("mvecW")) root["gLspMotionW"] = data.getTexture("mvecW");
     }
     if (mOptions.screenProbeGather)
     {
@@ -1352,11 +1416,17 @@ void RTXGIDDGI::bindCommonScaleDiagnostics(const ShaderVar& root)
 void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
 {
     // Scoped, per-frame protocol. Consumers must have a resource edge from this pass.
-    data.getDictionary()[getName() + ".completedColor"] = mOptions.kajiyaRTDGI || mOptions.screenProbeGather;
+    data.getDictionary()[getName() + ".completedColor"] = mOptions.kajiyaRTDGI || mOptions.screenProbeGather || mOptions.lumenScreenProbeGather;
     data.getDictionary()[getName() + ".gatherMethodEpoch"] = mGatherMethodEpoch;
     data.getDictionary()[getName() + ".rtdgiFiltered"] = false;
+    data.getDictionary()[getName() + ".internallyFiltered"] = false;
+    if (mOptions.gatherRayStats)
+    {
+        if (!mpGatherRayCounters) mpGatherRayCounters = mpDevice->createStructuredBuffer(4, 7, kTextureFlags);
+        context->clearUAV(mpGatherRayCounters->getUAV().get(), uint4(0));
+    }
     data.getDictionary()[getName() + ".screenProbeGather"] = mOptions.screenProbeGather && mOptions.enableGI;
-    data.getDictionary()[getName() + ".reprojectionGather"] = mOptions.enableGI && !mOptions.kajiyaRTDGI && !restirActive() &&
+    data.getDictionary()[getName() + ".reprojectionGather"] = mOptions.enableGI && !mOptions.kajiyaRTDGI && !mOptions.lumenScreenProbeGather && !restirActive() &&
         (mOptions.screenProbeGather || (mOptions.finalGather && !(mOptions.amdGI12 && mOptions.amdGI12NativeGather)));
     if (!mpCommonScaleStats) mpCommonScaleStats=mpDevice->createStructuredBuffer(4,33,kTextureFlags);
     if (mOptions.commonScaleDiagnostics) context->clearUAV(mpCommonScaleStats->getUAV().get(),uint4(0));
@@ -1427,8 +1497,17 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
         mpEnvMapSampler = std::make_unique<EnvMapSampler>(mpDevice, EnvMap::create(mpDevice, safeTexture));
     }
     if (mRebuildPrograms) createPrograms();
+    if (fixedDepthGather() && mOptions.enableGI) prepareComparisonDirect(context, dim);
+    else mComparisonDirectState = {};
     if (mOptions.kajiyaRTDGI) prepareKajiyaRTDGI(context, dim);
-    if (mOptions.amdGI12) prepareAmdGI12(context,data);
+    if (mOptions.lumenScreenProbeGather && mOptions.enableGI) prepareLumenScreenProbe(context, dim);
+    if (fixedDepthGather())
+    {
+        if (!mpDiagnostics) mpDiagnostics = mpDevice->createStructuredBuffer(4, 8, kTextureFlags);
+        context->clearUAV(mpDiagnostics->getUAV().get(), uint4(0));
+        mResetPending = false; mReallocate = false;
+    }
+    else if (mOptions.amdGI12) prepareAmdGI12(context,data);
     else if (mOptions.kajiya) prepareKajiya(context);
     else if (mOptions.sharc) prepareSharc(context);
     else if (mOptions.worldCache) prepareWorldCache(context);
@@ -1440,11 +1519,11 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
         mProbeBatchCount = mOptions.batchProbeUpdates ? std::min(mOptions.probesPerFrame, mOptions.wrapProbeBatches ? total : total - mProbeCursor) : total;
         uploadConstants();
     }
-    if (mOptions.amdGI12 && mOptions.update) updateAmdGI12(context,data);
-    else if (mOptions.kajiya && mOptions.update) updateKajiya(context, data);
-    else if (mOptions.sharc && mOptions.update) updateSharc(context, data);
-    else if (mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && !mOptions.amdGI12 && (mOptions.update || mWCNeedsFill)) updateWorldCache(context, data);
-    if (!mOptions.worldCache && mOptions.update)
+    if (!fixedDepthGather() && mOptions.amdGI12 && mOptions.update) updateAmdGI12(context,data);
+    else if (!fixedDepthGather() && mOptions.kajiya && mOptions.update) updateKajiya(context, data);
+    else if (!fixedDepthGather() && mOptions.sharc && mOptions.update) updateSharc(context, data);
+    else if (!fixedDepthGather() && mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && !mOptions.amdGI12 && (mOptions.update || mWCNeedsFill)) updateWorldCache(context, data);
+    if (!fixedDepthGather() && !mOptions.worldCache && mOptions.update)
     {
         FALCOR_PROFILE(context, "ProbeUpdate");
         if (mOptions.rasterProbeUpdate) rasterizeProbes(context,data);
@@ -1496,7 +1575,7 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
             mpScreenProbeData = mpDevice->createStructuredBuffer(32, capacity, kTextureFlags);
             mpScreenProbeMap8 = mpDevice->createStructuredBuffer(4, grid8.x * grid8.y, kTextureFlags);
             mpScreenProbeMap4 = mpDevice->createStructuredBuffer(4, grid4.x * grid4.y, kTextureFlags);
-            mpScreenProbeCounters = mpDevice->createStructuredBuffer(4, 6, kTextureFlags);
+            mpScreenProbeCounters = mpDevice->createStructuredBuffer(4, 7, kTextureFlags);
         }
     }
     else
@@ -1514,6 +1593,7 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
     {
         FALCOR_PROFILE(context, "PrimaryShading");
         mpScene->raytrace(context, mRender.program.get(), mRender.vars, uint3(frameDim, 1));
+        if (fixedDepthGather() && mOptions.enableGI) executeComparisonDirect(context, data);
     }
     if (splitGather)
     {
@@ -1610,21 +1690,31 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
           bindRayProgram(mScreenProbeResolve, data);
           mpScene->raytrace(context, mScreenProbeResolve.program.get(), mScreenProbeResolve.vars, uint3(dim, 1)); }
     }
+    if (mOptions.lumenScreenProbeGather && mOptions.enableGI)
+    {
+        executeLumenScreenProbe(context, data);
+        data.getDictionary()[getName() + ".internallyFiltered"] = true;
+        // Legacy graphs use this scoped bypass key. Both mature gathers own temporal filtering.
+        data.getDictionary()[getName() + ".rtdgiFiltered"] = true;
+    }
+    else if (mOptions.lumenScreenProbeGather) { mLumenScreenProbe.valid = false; mLumenScreenProbe.reset = true; mLumenScreenProbe.stageMask = 0; }
     if (mOptions.kajiyaRTDGI && mOptions.enableGI)
     {
+        data.getDictionary()[getName() + ".internallyFiltered"] = true;
         executeKajiyaRTDGI(context, data);
         // Internal indirect temporal filtering completed; primary direct is composed afterwards.
         data.getDictionary()[getName() + ".rtdgiFiltered"] = true;
     }
     else mKajiyaRTDGI.stageMask = 0;
     drawWrcCells(context, data.getTexture("color"));
-    drawProbeVisualization(context, data);
+    if (!fixedDepthGather()) drawProbeVisualization(context, data);
     mStatus = mOptions.update ? (wrcActive() ? "Updating probes via active WRC cells; final gather reads screen/WRC caches." : "Updating probes with original per-ray shading.") :
         "Probe updates frozen; camera and direct light remain live.";
     if (mOptions.rasterProbeUpdate && mOptions.update) mStatus = "Raster cubemap visibility; shared DDGI shading with ray-traced shadows.";
     if (mOptions.worldCache) mStatus = "WorldCache: independent diffuse surface radiance; no DDGI probe updates.";
     if (mOptions.sharc) mStatus = "NVIDIA SHaRC: update, resolve and half/full FG query; no DDGI probes.";
     if (mOptions.kajiya) mStatus = "Kajiya: native clipmap lifecycle, accessibility, validation, recurrent irradiance; common diffuse FG.";
+    if (fixedDepthGather()) mStatus = "Hardware triangle RT, shared fixed-depth lighting; external caches inactive.";
     ++mFrame;
 }
 
@@ -1632,6 +1722,27 @@ Properties RTXGIDDGI::getStats() const
 {
     Properties stats = getProbeCaptureStats();
     stats["cacheResourceStats"] = getCacheResourceStats();
+    stats["lumenScreenProbeGather"] = mOptions.lumenScreenProbeGather;
+    stats["comparisonLighting"] = fixedDepthGather();
+    stats["kajiyaRTDGIAO"] = mOptions.kajiyaRTDGIAO;
+    stats["lumenScreenProbeAO"] = mOptions.lumenScreenProbeAO;
+    stats["lumenScreenProbeFrame"] = mLumenScreenProbe.frame;
+    stats["lumenScreenProbeStageMask"] = mLumenScreenProbe.stageMask;
+    stats["lumenScreenProbeAllocatedBytes"] = mLumenScreenProbe.allocatedBytes;
+    stats["lumenScreenProbeCapacity"] = mLumenScreenProbe.capacity;
+    uint32_t lumenCounts[4] = {};
+    if (mOptions.lumenScreenProbeGather && mLumenScreenProbe.counters) mLumenScreenProbe.counters->getBlob(lumenCounts, 0, sizeof(lumenCounts));
+    stats["lumenScreenProbeAdaptiveCount"] = std::min(lumenCounts[0], mLumenScreenProbe.adaptiveCapacity);
+    stats["lumenScreenProbeAdaptiveOverflow"] = lumenCounts[1];
+    stats["lumenScreenProbeUnsupportedPixels"] = lumenCounts[2];
+    uint32_t rayCounts[7] = {};
+    if (mOptions.gatherRayStats && mpGatherRayCounters) mpGatherRayCounters->getBlob(rayCounts, 0, sizeof(rayCounts));
+    stats["gatherRayStats"] = mOptions.gatherRayStats;
+    stats["gatherCandidateRays"] = rayCounts[0]; stats["gatherValidationRays"] = rayCounts[1];
+    stats["gatherShadowRays"] = rayCounts[2]; stats["gatherPrimaryShadowRays"] = rayCounts[3];
+    stats["gatherPrimarySpecularRays"] = rayCounts[4];
+    stats["gatherHitSpecularRays"] = rayCounts[5];
+    stats["gatherOcclusionRays"] = rayCounts[6];
     stats["screenProbeGather"] = mOptions.screenProbeGather;
     stats["screenProbeWidth"] = mScreenProbeDim.x;
     stats["screenProbeHeight"] = mScreenProbeDim.y;
@@ -1916,14 +2027,27 @@ Properties RTXGIDDGI::getStats() const
 
 bool RTXGIDDGI::renderFinalGatherModeUI(Gui::Widgets& gather, Properties& properties)
 {
-    uint32_t mode = uint32_t(mOptions.screenProbeGather ? FinalGatherMode::ScreenProbeGather : mOptions.kajiyaRTDGI ? FinalGatherMode::KajiyaRTDGI : FinalGatherMode::Traditional);
-    const Gui::DropdownList modes = {{0, "Traditional FG + Accumulation"}, {1, "Kajiya RTDGI"}, {2, "Screen Probe Gather + Accumulation"}};
+    uint32_t mode = uint32_t(mOptions.lumenScreenProbeGather ? FinalGatherMode::LumenScreenProbeGather : mOptions.screenProbeGather ? FinalGatherMode::ScreenProbeGather : mOptions.kajiyaRTDGI ? FinalGatherMode::KajiyaRTDGI : FinalGatherMode::Traditional);
+    const Gui::DropdownList modes = {{0, "Traditional FG + Accumulation"}, {1, "Kajiya RTDGI"}, {2, "Screen Probe Gather + Accumulation"}, {3, "Lumen Screen Probe Gather"}};
     const bool raster = properties.has("rasterProbeUpdate") ? bool(properties["rasterProbeUpdate"]) : mOptions.rasterProbeUpdate;
     if (mOptions.amdGI12 || mOptions.rasterProbeUpdate || raster)
         gather.text("Dedicated screen gathers are not supported by AMD GI12 or raster probe capture.");
     else if (gather.dropdown("Mode", modes, mode))
-        properties["finalGatherMode"] = mode == 2 ? "ScreenProbeGather" : mode == 1 ? "KajiyaRTDGI" : "Traditional";
-    if (mOptions.kajiyaRTDGI)
+        properties["finalGatherMode"] = mode == 3 ? "LumenScreenProbeGather" : mode == 2 ? "ScreenProbeGather" : mode == 1 ? "KajiyaRTDGI" : "Traditional";
+    if (mode == uint32_t(FinalGatherMode::LumenScreenProbeGather))
+    {
+        bool ao = mOptions.lumenScreenProbeAO;
+        if (gather.checkbox("Ambient occlusion (hardware RT)", ao)) properties["lumenScreenProbeAO"] = ao;
+        gather.text("Lumen directional probes: hardware RT, fixed-depth lighting, internal temporal filter.");
+    }
+    if (mode == uint32_t(FinalGatherMode::KajiyaRTDGI))
+    {
+        bool ao = mOptions.kajiyaRTDGIAO;
+        if (gather.checkbox("Ambient occlusion (screen space)", ao)) properties["kajiyaRTDGIAO"] = ao;
+        bool fixedDepth = mOptions.comparisonLighting;
+        if (gather.checkbox("Fixed-depth comparison lighting", fixedDepth)) properties["comparisonLighting"] = fixedDepth;
+    }
+    if (mode == uint32_t(FinalGatherMode::KajiyaRTDGI))
         gather.text("RTDGI resolves and accumulates internally. Traditional preferences are retained.");
     if (mOptions.screenProbeGather)
     {
@@ -1967,7 +2091,7 @@ void RTXGIDDGI::renderUI(Gui::Widgets& widgets)
     widgets.text("Probe updates: " + std::to_string(mUpdatedFrames));
     Properties p;
     auto options = mOptions;
-    if (!options.kajiyaRTDGI && !options.screenProbeGather && widgets.checkbox("Raster cubemap probe capture", options.rasterProbeUpdate)) p["rasterProbeUpdate"] = options.rasterProbeUpdate;
+    if (!options.kajiyaRTDGI && !options.screenProbeGather && !options.lumenScreenProbeGather && widgets.checkbox("Raster cubemap probe capture", options.rasterProbeUpdate)) p["rasterProbeUpdate"] = options.rasterProbeUpdate;
     if (options.rasterProbeUpdate && widgets.checkbox("Cull objects per probe face", options.optimizedProbeCapture)) p["optimizedProbeCapture"] = options.optimizedProbeCapture;
     if (options.rasterProbeUpdate && options.optimizedProbeCapture)
     {

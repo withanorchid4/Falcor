@@ -79,10 +79,10 @@ class KajiyaRTDGIContract(unittest.TestCase):
 
     def test_runtime_toggle_and_gi_disable(self):
         host = (ROOT / 'Source/RenderPasses/RTXGIDDGI/RTXGIDDGI.cpp').read_text()
-        toggle = host[host.index('if (next.kajiyaRTDGI !='):host.index('if (refreshLighting) mKajiyaRTDGI.reset')]
+        toggle = host[host.index('if (next.kajiyaRTDGI !='):host.index('if (refreshLighting) { mKajiyaRTDGI.reset')]
         self.assertIn('mRebuildPrograms = true', toggle)
         self.assertIn('next.enableGI != mOptions.enableGI', toggle)
-        self.assertIn('if (mOptions.kajiyaRTDGI && mOptions.enableGI)\n    {\n        executeKajiyaRTDGI(context, data);', host)
+        self.assertIn('if (mOptions.kajiyaRTDGI && mOptions.enableGI)\n    {\n        data.getDictionary()[getName() + ".internallyFiltered"] = true;\n        executeKajiyaRTDGI(context, data);', host)
         self.assertIn('else mKajiyaRTDGI.stageMask = 0', host)
         primary = (ROOT / 'Source/RenderPasses/RTXGIDDGI/RTXGIDDGI.rt.slang').read_text()
         self.assertIn('float3 indirect = float3(0.f)', primary)

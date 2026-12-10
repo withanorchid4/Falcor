@@ -32,7 +32,7 @@ public:
     void renderUI(Gui::Widgets& widgets) override;
     void setScene(RenderContext* context, const ref<Scene>& scene) override;
     void onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags) override;
-    void reset() { mResetPending = true; mWorldCacheReset = true; mKjReset = true; mKajiyaRTDGI.reset = true; }
+    void reset() { mResetPending = true; mWorldCacheReset = true; mKjReset = true; mKajiyaRTDGI.reset = true; mLumenScreenProbe.reset = true; mComparisonDirectState.reset = true; }
     uint32_t getUpdatedFrames() const { return mUpdatedFrames; }
     const std::string& getStatus() const { return mStatus; }
     Properties getStats() const;
@@ -48,7 +48,7 @@ public:
     Properties getProbePipelineStats() const;
 
 private:
-    enum class FinalGatherMode : uint32_t { Traditional = 0, KajiyaRTDGI = 1, ScreenProbeGather = 2 };
+    enum class FinalGatherMode : uint32_t { Traditional = 0, KajiyaRTDGI = 1, ScreenProbeGather = 2, LumenScreenProbeGather = 3 };
     uint64_t mGatherMethodEpoch = 0;
     struct GatherPreferences
     {
@@ -131,6 +131,11 @@ private:
         bool halfResolutionGather = false;
         bool jitterHalfGather = false;
         bool screenProbeGather = false; // Uniform + adaptive screen probes, 64 rays, external accumulation.
+        bool lumenScreenProbeGather = false;
+        bool kajiyaRTDGIAO = true; // Optional screen-space horizon AO.
+        bool lumenScreenProbeAO = true; // Optional hardware short-range AO.
+        bool comparisonLighting = false; // Explicit fixed-depth, cache-free B lighting for mature FG comparison.
+        bool gatherRayStats = false; // Optional GPU atomics/readback. Disable when timing.
         float screenProbeAdaptiveAllocationFraction = 2.f; // Extra probes / uniform probes; zero disables refinement.
         bool kajiyaRTDGI = false; // Opt-in original-style diffuse screen pipeline, independent of cache backend.
         bool restirGather = false;
@@ -182,6 +187,36 @@ private:
         ref<RtProgramVars> vars;
         ref<ComputePass> compute; // RTDGI native non-ray stages only.
     } mTrace, mRender, mHalfGather;
+    bool fixedDepthGather() const { return mOptions.lumenScreenProbeGather || (mOptions.kajiyaRTDGI && mOptions.comparisonLighting); }
+    ref<Buffer> mpGatherRayCounters;
+    RayProgram mComparisonDirect;
+    struct ComparisonDirectState
+    {
+        ref<Texture> lighting[2], geometry[2], signature[2];
+        uint2 dim = uint2(0);
+        uint32_t ping = 0;
+        uint64_t epoch = ~0ull;
+        bool valid = false, reset = true;
+        float4x4 previousViewProj = float4x4::identity(), previousView = float4x4::identity();
+    } mComparisonDirectState;
+    void prepareComparisonDirect(RenderContext* context, uint2 dim);
+    void bindComparisonDirect(const ShaderVar& root);
+    void executeComparisonDirect(RenderContext* context, const RenderData& data);
+    struct LumenScreenProbeState
+    {
+        RayProgram place, mark, spawn, args, screenData, importance, trace, shortAO, aoUpsample, scatter, spatial, sh, irradiance, integrate, temporal;
+        ref<Buffer> probes[2], masks, headers, indices, counters, brdf, rayInfo, traces, radiance[2], historyRadiance, harmonics;
+        ref<Buffer> dispatchArgs, disocclusion, traceMoving, moving;
+        ref<Texture> blueNoise, resolved, irradianceAtlas, shortAOTexture, fullAOTexture, aoHistory[2], lighting[2], geometry[2];
+        uint2 dim = uint2(0), grid = uint2(0);
+        uint32_t capacity = 0, adaptiveCapacity = 0, ping = 0, frame = 0, spatialPass = 0, stageMask = 0;
+        bool valid = false, reset = true;
+        uint64_t allocatedBytes = 0;
+        float4x4 previousViewProj = float4x4::identity(), previousView = float4x4::identity();
+    } mLumenScreenProbe;
+    void prepareLumenScreenProbe(RenderContext* context, uint2 dim);
+    void bindLumenScreenProbe(const ShaderVar& root, const RayProgram& program);
+    void executeLumenScreenProbe(RenderContext* context, const RenderData& data);
     RayProgram mScreenProbePlace, mScreenProbeAdaptive8, mScreenProbeAdaptive4, mScreenProbeTrace, mScreenProbeResolve;
     ref<Buffer> mpScreenProbeIrradiance, mpScreenProbeData, mpScreenProbeMap8, mpScreenProbeMap4, mpScreenProbeCounters;
     uint32_t mScreenProbeAdaptiveCapacity = 0;

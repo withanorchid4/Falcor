@@ -70,9 +70,9 @@ struct ResourceAccounting
 Properties RTXGIDDGI::getCacheResourceStats() const
 {
     // Match execute()/bindRayProgram() priority, not merely stale non-null members.
-    const bool kajiya = !mOptions.amdGI12 && mOptions.kajiya;
-    const bool sharc = !mOptions.amdGI12 && !kajiya && mOptions.sharc;
-    const bool worldCache = !mOptions.amdGI12 && !kajiya && !sharc && mOptions.worldCache;
+    const bool kajiya = !fixedDepthGather() && !mOptions.amdGI12 && mOptions.kajiya;
+    const bool sharc = !fixedDepthGather() && !mOptions.amdGI12 && !kajiya && mOptions.sharc;
+    const bool worldCache = !fixedDepthGather() && !mOptions.amdGI12 && !kajiya && !sharc && mOptions.worldCache;
     const bool supported = worldCache || sharc || kajiya;
     ResourceAccounting a;
     if (worldCache)
@@ -135,7 +135,7 @@ Properties RTXGIDDGI::getCacheResourceStats() const
     }
     Properties stats;
     stats["schemaVersion"] = 1u;
-    stats["backend"] = std::string(worldCache ? "WorldCache" : sharc ? "SHaRC" : kajiya ? "Kajiya" : mOptions.amdGI12 ? "AMDGI12" : "DDGI");
+    stats["backend"] = std::string(fixedDepthGather() ? "None (fixed-depth comparison)" : worldCache ? "WorldCache" : sharc ? "SHaRC" : kajiya ? "Kajiya" : mOptions.amdGI12 ? "AMDGI12" : "DDGI");
     stats["supported"] = supported;
     stats["measurement"] = std::string("allocated unique resource logical payload capacity, not occupied entries or physical VRAM residency");
     stats["residentCapacity"] = true;

@@ -104,6 +104,8 @@ protected:
     void setIScene(RenderContext* pRenderContext, const ref<IScene>& pScene);
     void prepareAccumulation(RenderContext* pRenderContext, uint32_t width, uint32_t height);
     void accumulate(RenderContext* pRenderContext, const ref<Texture>& pSrc, const ref<Texture>& pDst);
+    void reproject(RenderContext* context, const RenderData& data);
+    void releaseReprojection();
 
     // Internal state
 
@@ -145,6 +147,15 @@ protected:
     bool mWasBypassed = false;
     /// Reset accumulation automatically upon scene changes and refresh flags.
     bool mAutoReset = true;
+    // Optional lightweight finite-history filter. A scoped producer key can
+    // restrict it to one gather mode while other modes keep progressive sums.
+    bool mTemporalReprojection = false, mWasReprojecting = false, mHistoryValid = false;
+    bool mWasStationary = false;
+    float4x4 mHistoryViewProjection;
+    std::string mReprojectionDictionaryKey;
+    uint32_t mReprojectionHistoryLength = 16, mHistoryRead = 0;
+    ref<ComputePass> mpReprojectionPass;
+    ref<Texture> mpHistoryColor[2], mpHistoryGeometry[2];
 
     Precision mPrecisionMode = Precision::Single;
     /// Maximum number of frames to accumulate before triggering overflow. 0 means infinite accumulation.

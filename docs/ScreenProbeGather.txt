@@ -38,7 +38,9 @@ pixel positions. It rejects incompatible normal, depth and tangent-plane geometr
 Placement and resolve share this exact coverage predicate. The receiving pixel applies its diffuse
 albedo once. The original full-resolution primary pass supplies analytic direct,
 emission/background; resolve adds indirect. completedColor=true bypasses sparse
-reconstruction. rtdgiFiltered=false keeps external progressive accumulation on.
+reconstruction. rtdgiFiltered=false keeps external accumulation available.
+Interactive graphs now opt into lightweight per-pixel reprojection for this mode;
+offline/static factories retain progressive sums by default (details below).
 DDGIAccumulated.py supplies gatherMethodEpoch to AccumulatePass's generic
 resetEpochDictionaryKey protocol, so mode changes reset even with autoReset off
 or stopped max-frame accumulation. Other graphs should connect the same scoped
@@ -68,7 +70,7 @@ instead of silently extending the budget or tracing fallback rays. Directional r
 cosine integral about the representative geometric normal. Geometry thresholds
 are fixed heuristics, not production Lumen. Serial 64-ray work per probe favors
 simplicity over occupancy. GPU JIT and functional switching/routing have been
-validated; image quality against PT and performance remain unmeasured.
+validated; image quality against PT and probe-tracing performance remain unmeasured.
 
 Validation without GPU:
   python -I tests/ddgi/test_screen_probe_gather_contract.py
@@ -139,3 +141,149 @@ The default bounded pool does exhaust on Sponza at 321x181; approximately
 7,400-8,500 visible pixels still lack compatible probes in the first adaptive
 frame. This is a coverage limitation, not a guarantee that every such pixel is
 visibly black (some surfaces have zero diffuse response or direct lighting).
+
+Lightweight accumulation reprojection (2026-12-10)
+------------------------------------------------
+The shared interactive graph connects Visibility.mvec / linearZ / normW to
+Accumulate.motionVectors / depth / normal, sets temporalReprojection=true, and
+uses reprojectionDictionaryKey=<GI pass>.reprojectionGather. The producer sets
+that key for GI-enabled Screen Probe or Traditional final gather. Full-resolution
+per-pixel FG and reconstructed half-resolution FG share the same filter. Direct
+probe lookup without FG, ReSTIR and AMD native gather retain their existing paths;
+RTDGI still bypasses external accumulation. The older .screenProbeGather key is
+retained for custom graphs that only opt into Screen Probe. The generic Accumulate
+default is temporalReprojection=false. No ray/probe history or spatial denoiser
+was added. There is one full-resolution 8x8-thread compute dispatch.
+
+History is gathered at currentUV + motionVector (normalized UV). Each of four
+bilinear taps is checked against the current world normal and predicted PREVIOUS
+camera-space depth. The prediction reconstructs the current view position from
+linearZ and the inverse projection, then transforms it to the previous view.
+Camera translation/rotation therefore does not compare depths from different
+camera spaces. Depth tolerance is 1% plus the GBuffer depth derivative; normal
+agreement must be >= .9. Offscreen, invalid and very large (> .25 UV) motion is
+rejected. Background without a valid normal does not reuse history.
+
+Accepted MOVING history uses a loose 3x3 color clamp (25% padding), and a bounded mean
+of up to reprojectionHistoryLength frames (default 16, range 2..64). Motion above
+.5 pixels caps it at 8 frames for faster response. Once full this becomes EMA.
+When the unjittered camera view-projection matrix stops changing, the same compute
+pass switches to an FP32 RGB sum and per-pixel sample count, without a history
+cap, resampling, color clamp or FP16 feedback. The first stationary frame seeds
+from compatible bounded moving history to avoid a noise pop on stop; that finite
+seed's contribution washes out as static samples arrive. Moving again uses the
+latest static estimate as a bounded FP16 proxy, so a long static history cannot
+freeze moving updates. The original implementation capped even stationary
+history at 16 frames and therefore regressed static convergence; this is repaired.
+
+This interactive mode keeps updating past legacy Max Frames / Stop. Camera motion
+no longer clears the whole frame. With Auto Reset on,
+other scene/lighting/projection changes still reset; mode/budget epochs, explicit
+reset, resolution, scene and enable/bypass changes also invalidate history.
+
+Two RGBA16Float color/count textures and two RG32Uint depth/packed-normal textures
+consume 32 bytes/pixel, plus the reused 16-byte/pixel FP32 progressive sum. Total
+storage is 48 bytes/pixel (~42.2 MiB at 720p, ~94.9 MiB at 1080p), an increase of
+~63.3 MiB over single-precision progressive sums at 1080p. Compensation/double
+buffers are released. Inactive mode releases the moving temporal textures and
+their shader bindings; the single-precision sum can be reused by Traditional.
+Values outside FP16 range are output normally but not stored as reusable MOVING
+history; static FP32 sums retain them. Moving output is an interactive filter,
+and stationary output converges as a single-precision progressive sum. Fast glossy changes
+may still soften or leave brief trails; animated geometry conservatively resets
+the whole history. Reprojection does not repair unplaced probes or missing GI.
+The current graph uses perspective GBufferRT, Center sampling and no DOF.
+
+Accumulate's optional historyLength output exposes the accepted per-pixel count
+(FP16 diagnostic, saturated at 65504; the actual static count remains FP32),
+or zero outside reprojection. The UI can disable Temporal reprojection or change
+Reprojection history frames; legacy precision/Stop controls are hidden while the
+interactive temporal path is active. The UI identifies stationary progressive
+accumulation versus bounded moving history.
+
+GPU functional script/checker: tests/ddgi/temporal_reprojection_smoke.py and
+check_temporal_reprojection_smoke.py. REPROJECTION_SMOKE_OUTPUT selects a new
+output directory; REPROJECTION_BACKEND selects RTXGIDDGI (default),
+LumenWorldCache, SHaRC or Kajiya. The deterministic fixture checks pan, dolly,
+rotation, newly exposed background, enable/GI/mode/epoch changes and resize.
+DDGI: build/reprojection-smoke-r3-20261210, 39 stages passed.
+LumenWorldCache, SHaRC and Kajiya each also passed 39 stages at
+build/reprojection-<backend>-20261210 (156 stages total, checked.json per run).
+The normal path without the diagnostic output passed shader JIT, history reuse
+and light-change reset. Final plugins/shader were deployed to the regular
+build/windows-vs2022/bin/Release runtime and its no-diagnostic smoke passed too;
+the already-open preview retains its old loaded modules until restarted.
+
+Noise/timing script/checker: tests/ddgi/temporal_reprojection_noise.py and
+check_temporal_reprojection_noise.py; REPROJECTION_NOISE_OUTPUT selects a new
+directory. At build/reprojection-noise-20261210 the 32-frame slow pan under a
+finite emissive ceiling had raw/filtered luminance temporal RMS .009076/.001551
+(ratio .171). Mean RGB was .277301/.276397. This measures fluctuation, not PT
+error or a promise of that reduction in general scenes. 31 valid GPU timing
+samples at 1280x720 gave a median .06272 ms for TemporalReprojection on RTX 5070;
+a separate interactive preview was running concurrently. No PT reference ran.
+The locked interactive runtime was left running; those builds/tests used the isolated
+build/reprojection-runtime directory.
+
+Static convergence repair regression (2026-12-10):
+  REPROJECTION_STATIC_OUTPUT=<new-output-dir>
+  Mogwai --headless --deferred --script tests/ddgi/temporal_reprojection_static.py
+  python tests/ddgi/check_temporal_reprojection_static.py <new-output-dir>
+Passed at build/reprojection-static-r2-20261210: 366 frames, including 256 cold
+static frames, 12 moving frames, 96 stopped frames, reset and resize. Every cold
+static pixel matches the arithmetic mean of its actual raw inputs (maximum
+absolute error 2.395e-7). Static history reaches 256, moving history remains <=16,
+and stopped history resumes growth to 104 frames in the central ROI. Early/late
+static temporal RMS is .0002807/.0000530; late raw RMS is .009297. The stopped
+ROI also matches its seeded running mean, rather than a capped EMA. No PT ran.
+The existing 39 motion/reset stages also passed again at
+build/reprojection-static-moving-check-20261210. The moving-noise rerun at
+build/reprojection-static-moving-noise-20261210 gave filtered/raw temporal RMS
+ratio .1724 and a 720p GPU median .06221 ms (31 timing samples). Thus the static
+repair retained the moving filter's fluctuation reduction and single-dispatch cost.
+
+Traditional FG integration and comparison (2026-12-10)
+---------------------------------------------------
+The shared producer-scoped .reprojectionGather key now enables the hybrid filter
+for Traditional final gather as well. Interactive factory wiring is shared by
+DDGI, WorldCache, SHaRC, Kajiya and the standalone entries; offline factories remain
+opt-in. Tests set Traditional to full resolution, diffuse only, so it traces one
+camera diffuse gather ray per pixel per frame. Mode changes still reset epochs.
+
+Both modes passed the 366-frame static/moving/stopped/reset/resize checker at
+build/fg-reprojection-static-<Traditional|ScreenProbeGather>-20261210. Each also
+continued the stationary run through 16,384 frames. Traditional's stationary loop
+wall time was 16.125 s; Screen Probe's was 49.937 s at 160x120 in this controlled scene.
+These are complete loop wall times including captures/JIT overhead, not comparable
+render-pass benchmarks. Native cache updates were disabled: every secondary hit
+is a black delta wall or a unit-radiance emitter, so the fixture isolates gather
+sampling and the temporal filter. No PT reference was computed.
+
+check_fg_static_convergence.py independently integrates the finite ceiling area
+at each GBuffer world position (32/64-order quadrature difference < 1e-9).
+Relative RMS error to that deterministic reference in the central ROI:
+  frames        Traditional FG       Screen Probe
+  32             15.4865%              0.2149%
+  256             5.5374%              0.0387%
+  1024            2.7941%              0.0162%
+  4096            1.3805%              0.0084%
+  16384           0.6883%              0.0254%
+The tiny Screen Probe non-monotonic error at long counts may include FP32 summation
+error and finite-sample effects; it is not evidence of a 16-frame history cap. Ordinary
+FG's finite-sample grain remains visible at short counts. Neither method is
+literally noise-free at every finite sample count.
+
+Moving-noise runs at build/fg-reprojection-noise-<mode>-20261210 measured filtered
+/ raw temporal RMS ratios .1977 (Traditional) and .1724 (Screen Probe). Absolute
+filtered RMS was .04914 versus .001565 respectively; the similar reduction ratios
+do not mean the two outputs have equal noise. Filter GPU medians at 720p were
+.06272 / .06221 ms. These timings/fluctuations apply to the controlled scene only.
+
+Same-view Sponza captures are at build/fg-reprojection-sponza-20261210, 640x360,
+frames 1/64/256/1024 per mode, with 128 cache warm-up frames then a frozen cache.
+Both history outputs reached 1024. Images improved substantially but did not
+establish a completely noise-free result. Screen Probe still reported 9,810
+unsupported pixels and 1,972 overflowed adaptive candidates in its final capture;
+coverage artifacts and frozen-cache error cannot be repaired by temporal filtering.
+The reconstructed half-resolution Traditional path also passed the 366-frame
+static/moving/stopped/reset/resize check at build/fg-reprojection-static-half-20261210.

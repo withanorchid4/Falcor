@@ -8,7 +8,10 @@ expand its fidelity or geometry coverage.
 
 - **Traditional FG + Accumulation** uses the existing gather, guided reconstruction
   and external Accumulate node. The Accumulate Enabled checkbox still decides
-  whether traditional output is accumulated.
+  whether traditional output is accumulated. With final gather enabled, interactive
+  graphs use the same motion reprojection / stationary FP32 progressive accumulation
+  as Screen Probe. This covers full-resolution one-ray diffuse FG and half-resolution
+  FG after reconstruction. Direct probe lookup without FG retains legacy accumulation.
 - **Kajiya RTDGI** uses the native-style internal diffuse screen pipeline and its
   internal indirect-light temporal filtering. Its complete composed color bypasses
   traditional reconstruction. With GI enabled and RTDGI executed, external
@@ -25,7 +28,11 @@ expand its fidelity or geometry coverage.
   from probes; there is no per-pixel ray fallback. Each valid probe traces 64 rays.
   `screenProbeAdaptiveAllocationFraction` (default 2, range 0..8) bounds the extra
   probe pool relative to the base grid. Its complete color bypasses reconstruction
-  and uses external accumulation. Budget edits reset accumulation. See
+  and uses lightweight per-pixel reprojection while moving in interactive graphs
+  (16-frame bounded history, depth/normal rejection and a loose color clamp).
+  Once stationary, FP32 progressive accumulation resumes without a history cap,
+  color clamp or FP16 feedback. Static/offline factories retain progressive sums.
+  Budget edits reset accumulation. See
   [placement details and limitations](ScreenProbeGather.txt).
 
 Use the existing pass instance, not `graph.updatePass()` (which recreates it):
@@ -54,7 +61,7 @@ but the existing reconstruction gatherOffset key is still shared; multiple GI
 producers with different half-resolution jitter phases are not supported here.
 Accumulate detects input resolution changes before maxFrameCount=Stop can return;
 this fixes the stopped-history black output found by the Screen Probe resize matrix.
-setScene(nullptr) still has an existing null-scene handling issue. Both copy paths
+Accumulate also handles setScene(nullptr) without dereferencing the scene. Both copy paths
 explicitly select mip 0 and array slice 0 rather than exposing all source mips.
 The standalone DDGIKajiyaRTDGI and KajiyaCacheRTDGI interactive entries also use the
 shared reconstruction/accumulation chain, so their mode selectors remain functional

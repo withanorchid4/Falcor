@@ -21,7 +21,12 @@ def render_graph_DDGIAccumulated(mode='full', interactive=False, world_cache=Fal
         g.addEdge('Visibility.normW','Reconstruct.normal')
         g.addEdge('Visibility.linearZ','Reconstruct.depth')
         output='Reconstruct.color'
-    g.addPass(createPass('AccumulatePass',{'enabled':True,'autoReset':True,'precisionMode':'Single','bypassDictionaryKey':name+'.rtdgiFiltered','resetEpochDictionaryKey':name+'.gatherMethodEpoch'}),'Accumulate')
+    g.addPass(createPass('AccumulatePass',{'enabled':True,'autoReset':True,'precisionMode':'Single',
+        'bypassDictionaryKey':name+'.rtdgiFiltered','resetEpochDictionaryKey':name+'.gatherMethodEpoch',
+        'temporalReprojection':interactive,'reprojectionDictionaryKey':name+'.reprojectionGather'}),'Accumulate')
+    if interactive:
+        for source, target in [('mvec','motionVectors'),('linearZ','depth'),('normW','normal')]:
+            g.addEdge('Visibility.'+source,'Accumulate.'+target)
     g.addPass(createPass('ToneMapper',{'autoExposure':False}),'Display')
     g.addEdge(output,'Accumulate.input');g.addEdge('Accumulate.output','Display.src')
     g.markOutput('Display.dst')

@@ -51,6 +51,10 @@ class FinalGatherModeContracts(unittest.TestCase):
                     self.assertEqual(graph.passes['Accumulate'].properties['bypassDictionaryKey'], producer + '.rtdgiFiltered')
                     self.assertTrue(graph.passes['Accumulate'].properties['enabled'])
                     self.assertEqual(graph.passes['Accumulate'].properties['resetEpochDictionaryKey'], producer + '.gatherMethodEpoch')
+                    self.assertTrue(graph.passes['Accumulate'].properties['temporalReprojection'])
+                    self.assertEqual(graph.passes['Accumulate'].properties['reprojectionDictionaryKey'], producer + '.reprojectionGather')
+                    for source, target in [('mvec','motionVectors'),('linearZ','depth'),('normW','normal')]:
+                        self.assertIn(('Visibility.'+source,'Accumulate.'+target), graph.edges)
                     self.assertIn(('Accumulate.output', 'Display.src'), graph.edges)
                     self.assertEqual(graph.outputs, ['Display.dst'])
                     if 'RTDGI' in variable:

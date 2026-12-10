@@ -1355,6 +1355,9 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
     data.getDictionary()[getName() + ".completedColor"] = mOptions.kajiyaRTDGI || mOptions.screenProbeGather;
     data.getDictionary()[getName() + ".gatherMethodEpoch"] = mGatherMethodEpoch;
     data.getDictionary()[getName() + ".rtdgiFiltered"] = false;
+    data.getDictionary()[getName() + ".screenProbeGather"] = mOptions.screenProbeGather && mOptions.enableGI;
+    data.getDictionary()[getName() + ".reprojectionGather"] = mOptions.enableGI && !mOptions.kajiyaRTDGI && !restirActive() &&
+        (mOptions.screenProbeGather || (mOptions.finalGather && !(mOptions.amdGI12 && mOptions.amdGI12NativeGather)));
     if (!mpCommonScaleStats) mpCommonScaleStats=mpDevice->createStructuredBuffer(4,33,kTextureFlags);
     if (mOptions.commonScaleDiagnostics) context->clearUAV(mpCommonScaleStats->getUAV().get(),uint4(0));
     // Quantized Hammersley(i, 8) in a 2x2 block: all four phases occur twice.

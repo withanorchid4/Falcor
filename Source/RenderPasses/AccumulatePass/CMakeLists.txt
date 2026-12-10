@@ -2,6 +2,7 @@ add_plugin(AccumulatePass)
 
 target_sources(AccumulatePass PRIVATE
     Accumulate.cs.slang
+    Reproject.cs.slang
     AccumulatePass.cpp
     AccumulatePass.h
 )

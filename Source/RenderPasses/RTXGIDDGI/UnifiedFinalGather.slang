@@ -142,7 +142,7 @@ float3 comparisonHitRadiance(ShadingData sd, inout SampleGenerator sg)
         }
     }
 #endif
-    result += comparisonDeltaDirect(sd, sg, 5u);
+    result += comparisonDeltaDirect(sd, sg, 5u, 0u);
     return finiteRadiance(result, 3u);
 }
 
@@ -152,6 +152,9 @@ float3 finalGatherHitRadiance(float3 queryOrigin, ShadingData sd, float3 inciden
     float segmentLength, float3 primaryWeight, uint lobeType, DDGIVolumeDescGPU volume,
     inout SampleGenerator sg)
 {
+#if FG_FIXED_DEPTH
+    return comparisonHitRadiance(sd, sg);
+#else
     float3 radiance = float3(0.f);
 #if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE || KAJIYA_CACHE || AMD_GI12_CACHE)
         radiance = commonCacheConsume(queryOrigin, sd, sg);
@@ -202,7 +205,7 @@ float3 finalGatherHitRadiance(float3 queryOrigin, ShadingData sd, float3 inciden
             let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
             let properties = material.getProperties(sd);
             radiance = finiteRadiance(properties.emission, 0u) + evaluateDirect(sd, material, false, sg);
-#if KAJIYA_RTDGI
+#if KAJIYA_RTDGI && !FG_COMMON_LIGHTING
             float3 queryNormal = properties.guideNormal;
 #else
             float3 queryNormal = sd.getOrientedFaceNormal();
@@ -213,4 +216,17 @@ float3 finalGatherHitRadiance(float3 queryOrigin, ShadingData sd, float3 inciden
         }
 #endif
     return radiance;
+#endif
+}
+
+// Shared diffuse B-hit entry for both mature gathers. Cache policies and unit
+// adapters are exactly those used by Traditional's finalGatherHitRadiance.
+float3 commonGatherHitRadiance(float3 origin, ShadingData sd, float3 direction, float distance, inout SampleGenerator sg)
+{
+    DDGIVolumeDescGPU volume = (DDGIVolumeDescGPU)0;
+#if !FG_FIXED_DEPTH && !LUMEN_WORLD_CACHE && !SHARC_CACHE && !KAJIYA_CACHE && !AMD_GI12_CACHE
+    volume = UnpackDDGIVolumeDescGPU(DDGIVolumes[0]);
+#endif
+    return finalGatherHitRadiance(origin, sd, direction, distance, float3(1.f),
+        (uint)LobeType::DiffuseReflection, volume, sg);
 }

@@ -36,6 +36,8 @@ public:
     uint32_t getUpdatedFrames() const { return mUpdatedFrames; }
     const std::string& getStatus() const { return mStatus; }
     Properties getStats() const;
+    ref<Texture> getGatherDiagnosticTexture(const std::string& name) const;
+    ref<Buffer> getGatherDiagnosticBuffer(const std::string& name) const;
     // Unique selected-backend Buffer/Texture payload capacity; no GPU readback.
     Properties getCacheResourceStats() const;
     ref<Texture> evaluateWorldCache(uint32_t samples = 64, uint32_t width = 320, uint32_t height = 180, uint32_t sequence = 0, const std::string& outputPath = "");
@@ -49,6 +51,7 @@ public:
 
 private:
     enum class FinalGatherMode : uint32_t { Traditional = 0, KajiyaRTDGI = 1, ScreenProbeGather = 2, LumenScreenProbeGather = 3 };
+    enum class GatherLightingMode : uint32_t { CommonCache, FixedDepth, KajiyaNative };
     uint64_t mGatherMethodEpoch = 0;
     struct GatherPreferences
     {
@@ -134,7 +137,11 @@ private:
         bool lumenScreenProbeGather = false;
         bool kajiyaRTDGIAO = true; // Optional screen-space horizon AO.
         bool lumenScreenProbeAO = true; // Optional hardware short-range AO.
-        bool comparisonLighting = false; // Explicit fixed-depth, cache-free B lighting for mature FG comparison.
+        bool lumenScreenProbeStochasticInterpolation = true;
+        bool lumenScreenProbeReconstructionJitter = true;
+        uint32_t lumenScreenProbeTemporalMaxFrames = 32;
+        GatherLightingMode gatherLightingMode = GatherLightingMode::CommonCache;
+        bool comparisonLighting = false; // Legacy serialization alias; derived from gatherLightingMode.
         bool gatherRayStats = false; // Optional GPU atomics/readback. Disable when timing.
         float screenProbeAdaptiveAllocationFraction = 2.f; // Extra probes / uniform probes; zero disables refinement.
         bool kajiyaRTDGI = false; // Opt-in original-style diffuse screen pipeline, independent of cache backend.
@@ -187,7 +194,13 @@ private:
         ref<RtProgramVars> vars;
         ref<ComputePass> compute; // RTDGI native non-ray stages only.
     } mTrace, mRender, mHalfGather;
-    bool fixedDepthGather() const { return mOptions.lumenScreenProbeGather || (mOptions.kajiyaRTDGI && mOptions.comparisonLighting); }
+    bool fixedDepthGather() const { return mOptions.finalGather && mOptions.gatherLightingMode == GatherLightingMode::FixedDepth; }
+    bool sharedPrimaryGather() const { return (mOptions.lumenScreenProbeGather || mOptions.kajiyaRTDGI) && mOptions.gatherLightingMode != GatherLightingMode::KajiyaNative; }
+    const char* gatherLightingModeName() const
+    {
+        return mOptions.gatherLightingMode == GatherLightingMode::FixedDepth ? "FixedDepth" :
+            mOptions.gatherLightingMode == GatherLightingMode::KajiyaNative ? "KajiyaNative" : "CommonCache";
+    }
     ref<Buffer> mpGatherRayCounters;
     RayProgram mComparisonDirect;
     struct ComparisonDirectState
@@ -211,6 +224,8 @@ private:
         uint2 dim = uint2(0), grid = uint2(0);
         uint32_t capacity = 0, adaptiveCapacity = 0, ping = 0, frame = 0, spatialPass = 0, stageMask = 0;
         bool valid = false, reset = true;
+        bool globalLightingValid = false, screenHistoryValid = false;
+        float previousSunIntensity = 0.f, previousSkyIntensity = 0.f;
         uint64_t allocatedBytes = 0;
         float4x4 previousViewProj = float4x4::identity(), previousView = float4x4::identity();
     } mLumenScreenProbe;

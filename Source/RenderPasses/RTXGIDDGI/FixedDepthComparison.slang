@@ -1,6 +1,6 @@
 // Shared primary direct/emission/background history, outside both FG algorithms.
 // Static FP32 progressive mean; bounded reprojection when the surface/camera moves.
-#if FG_FIXED_DEPTH
+#if FG_SHARED_PRIMARY
 cbuffer ComparisonDirectCB
 {
     bool gDirectValid,gDirectStationary;

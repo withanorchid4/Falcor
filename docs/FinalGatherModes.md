@@ -35,10 +35,13 @@ expand its fidelity or geometry coverage.
   Budget edits reset accumulation. See
   [placement details and limitations](ScreenProbeGather.txt).
 - **Lumen Screen Probe Gather** is the fourth, independently filtered directional
-  probe path. It uses shared hardware tracing and fixed-depth hit lighting for the
-  mature comparison. See [source mapping, comparison contract and validation](LumenScreenProbeGather.md).
-  `comparisonLighting=True` selects the same lighting for Kajiya RTDGI, with shared
-  primary direct-light temporal filtering; its legacy cache lighting remains available.
+  probe path. Hit lighting is selected independently: `gatherLightingMode='CommonCache'`
+  is the default shared backend consumer for Traditional, Lumen and RTDGI;
+  `FixedDepth` retains the cache-free direct-only experiment, and `KajiyaNative`
+  retains RTDGI's original screen GI feedback. See
+  [source mapping, lighting modes and validation](LumenScreenProbeGather.md).
+  The legacy `comparisonLighting=True` selects FixedDepth; an explicit new mode
+  takes precedence for serialization round trips.
 
 Use the existing pass instance, not `graph.updatePass()` (which recreates it):
 

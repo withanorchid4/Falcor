@@ -113,6 +113,12 @@ void amdGI12Count(uint slot)
 #ifndef FG_FIXED_DEPTH
 #define FG_FIXED_DEPTH 0
 #endif
+#ifndef FG_COMMON_LIGHTING
+#define FG_COMMON_LIGHTING 0
+#endif
+#ifndef FG_SHARED_PRIMARY
+#define FG_SHARED_PRIMARY 0
+#endif
 #ifndef FG_RAY_STATS
 #define FG_RAY_STATS 0
 #endif
@@ -628,13 +634,13 @@ bool screenCacheLookup(ShadingData sd, out float3 radiance)
 
 // Delta BSDFs cannot be evaluated by light NEE. Their direct-light visibility
 // ray terminates at emission/environment and never follows another surface bounce.
-float3 comparisonDeltaDirect(ShadingData sd,inout SampleGenerator sg,uint rayCategory)
+float3 comparisonDeltaDirect(ShadingData sd,inout SampleGenerator sg,uint rayCategory,uint materialHints)
 {
     if(sd.mtl.getMaterialType()!=MaterialType::Standard) return float3(0.f);
     float3 result=0.f;
     ShadingData mirror=sd;
     mirror.mtl.setActiveLobes(mirror.mtl.getActiveLobes() & (uint)LobeType::DeltaReflection);
-    let delta=gScene.materials.getMaterialInstance(mirror,ExplicitLodTextureSampler(0.f),primaryMaterialHints());
+    let delta=gScene.materials.getMaterialInstance(mirror,ExplicitLodTextureSampler(0.f),materialHints);
     BSDFSample sample={};
     if((delta.getLobeTypes(mirror)&(uint)LobeType::DeltaReflection)!=0u && delta.sample(mirror,sg,sample,true) && any(sample.weight>0.f))
     {
@@ -740,7 +746,7 @@ float3 comparisonPrimarySpecular(ShadingData sd, inout SampleGenerator sg)
         result+=evaluateEmissiveDirect(glossy,material,false,sg);
         result+=evaluateEnvironmentDirect(glossy,material,false,sg,primaryMaterialHints());
     }
-    result+=comparisonDeltaDirect(sd,sg,4u);
+    result+=comparisonDeltaDirect(sd,sg,4u,primaryMaterialHints());
     return finiteRadiance(result,3u);
 }
 
@@ -795,7 +801,7 @@ void shadePixel(uint2 pixel, bool gatherOnly)
             // adding emissive/environment NEE here without MIS would double count.
             color = finiteRadiance(properties.emission, 0u) + ((gFinalGather || (AMD_GI12_NATIVE_GATHER && gEnableGI)) ?
                 evaluateAnalyticDirect(sd, material, false, sg) : evaluateDirect(sd, material, false, sg, primaryMaterialHints()));
-#if FG_FIXED_DEPTH
+#if FG_SHARED_PRIMARY
             color += comparisonPrimarySpecular(sd,sg);
 #endif
         }

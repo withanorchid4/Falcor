@@ -13,7 +13,7 @@ try:
     runpy.run_path(str(ROOT/'tests/ddgi/reprojection_test_scene.py'))['write_noise_scene'](OUT/'noise.pyscene')
     m.resizeFrameBuffer(160,120)
     m.profiler.enabled=False
-    g=factory();g.markOutput('GI.indirect');g.markOutput('GI.color');g.markOutput('Accumulate.output')
+    g=factory(lighting_mode='FixedDepth');g.markOutput('GI.indirect');g.markOutput('GI.color');g.markOutput('Accumulate.output')
     m.addGraph(g);m.setActiveGraph(g);m.loadScene(str(OUT/'noise.pyscene'))
     m.clock.pause();m.scene.animated=False
     p=g.getPass('GI');p.set_properties({'gatherRayStats':True})

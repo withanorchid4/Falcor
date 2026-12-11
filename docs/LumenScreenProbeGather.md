@@ -1,20 +1,49 @@
 # 第四种 Final Gather：Lumen Screen Probe Gather
 
+2026-12-10 的四 agent 源码交叉审查、修复和保留风险见
+[LumenScreenProbeAudit.md](LumenScreenProbeAudit.md)。下方早期 GPU 数字对应当时版本。
+后续共同缓存照明的实现、兼容规则及验证见 [FinalGatherHitLighting.md](FinalGatherHitLighting.md)。
+
+第四种 FG 的界面有三项独立对照控制，切换会清除其 GI 历史。按静止闪烁实测反馈，历史上限默认改为 32；另两项保留原默认值：
+
+| 控件 | 默认 | 对照用途 |
+|---|---|---|
+| Four-probe interpolation | 关闭 | 开启后按权重混合四个探针，替代随机单探针；不增加射线，但增加纹理读取。 |
+| Reconstruction jitter | 开启 | 仅控制全分辨率重建位置抖动；不冻结探针布点或射线序列。 |
+| Temporal history frames | 32 | 可设 1–64；更大值减少波动，也可能延缓光照响应和增加拖影。 |
+
+对应脚本属性为 `lumenScreenProbeStochasticInterpolation`（与四探针控件取反）、
+`lumenScreenProbeReconstructionJitter`、`lumenScreenProbeTemporalMaxFrames`。
+需要对照原版历史长度时，可将历史上限手动改回 10。
+控件回归：`build/lsp-controls-01/checked.json` 的 13 组抓帧通过，覆盖独立切换、
+历史重置、FG 切回和属性保留；候选射线预算不变。合成 GPU 用例验证了历史上限 32。
+这些检查确认控件生效，不作为任意场景闪烁改善的结论。主程序已更新，已有窗口需重启。
+
 入口是 `scripts/LumenScreenProbeGather.py`，模式名为 `LumenScreenProbeGather`。
 启动器的 Renderer 下拉框新增 `LumenScreenProbe`；也可运行
 `./Run-Falcor.ps1 -Scene SponzaLambert -Renderer LumenScreenProbe`。
 同一图中可切换 `KajiyaRTDGI`、`Traditional` 和原来的 `ScreenProbeGather`。
-原先三种模式的缓存照明默认设置保留。
+Final Gather 算法与命中点照明来源分开选择，界面的 `Hit lighting` 有三种：
 
-成熟版对比图始终设置 `comparisonLighting=True`。第四种模式强制使用该照明；
-Kajiya RTDGI 可通过该属性在原来的缓存照明与共同照明间切换。
+| 属性值 | 界面 | 行为 |
+|---|---|---|
+| `CommonCache`（默认） | Shared cache lighting | Traditional、Lumen、RTDGI 调用同一个 B 点缓存照明入口，使用所选后端的原生表示/单位；RTDGI 不额外叠加屏幕 GI 反馈。 |
+| `FixedDepth` | Fixed-depth direct lighting | B 点只计算自发光/直接光；停用外部缓存更新与查询，保留原固定深度实验。 |
+| `KajiyaNative` | Kajiya original screen feedback | 仅 RTDGI；保留有效屏幕 GI 重投影反馈、否则走所选缓存后端的原始路径。 |
 
 ```python
 g.getPass('GI').set_properties({
     'finalGatherMode': 'KajiyaRTDGI',  # 或 LumenScreenProbeGather
-    'comparisonLighting': True,
+    'gatherLightingMode': 'CommonCache',
 })
 ```
+
+工厂 `render_graph_LumenScreenProbeGather(..., lighting_mode='CommonCache')` 默认共同缓存。
+老实验需显式传 `lighting_mode='FixedDepth'`。旧 `comparisonLighting=True` 仍映射
+FixedDepth；单独传 False 对 RTDGI 映射 KajiyaNative，对其他 FG 映射 CommonCache。
+同时提供新旧属性时，新 `gatherLightingMode` 优先，保证属性序列化往返不会误切 Native。
+照明模式切换重建相关程序并清理 GI/直接光历史；退出 FixedDepth 重新初始化后端。
+从 KajiyaNative 切到其他 FG 自动回 CommonCache。
 
 ## 源码基准与移植范围
 
@@ -25,7 +54,8 @@ Changelist 为 0。相关文件 SHA-256 记录在
 Engine 许可约束。Kajiya 基准继续为文档中固定的
 `9fdec0f074f9f822d395f9cfd041b58749e32303`。
 
-这是 Falcor 中的完整、不依赖外部照明缓存的**不透明漫反射 Screen Probe 核心路径**，
+这是 Falcor 中的**不透明漫反射 Screen Probe 核心路径**，默认连接本项目所选缓存后端，
+也支持不依赖外部缓存的 FixedDepth 实验；
 不是整个 Unreal Lumen 引擎或所有材质排列的逐位复刻。比较的 GI 是漫反射；
 共同主表面着色保留 Standard 材质的直接高光和理想镜面直接反射。
 主要验证范围是静态/运动相机、不透明三角形、Lambert 和 Standard 材质。
@@ -62,18 +92,24 @@ Falcor 的资源绑定和调度开销会影响性能，不能将本实现的 GPU
 
 ## 两条成熟路径共同的照明契约
 
-`comparisonHitRadiance()` 是唯一共同 B 点照明入口：可见性、材质正反面、
+CommonCache 通过 `commonGatherHitRadiance()` 进入 Traditional 同一个
+`finalGatherHitRadiance()`，使用相同缓存消费与局部 fallback；WC/SHaRC 的完整
+出射辐射不会再次乘 B 的 albedo，Kajiya/DDGI 的间接表示依照既有单位规则合成。
+缓存 prepare/update/bind/query 正常启用；不增加 RTDGI 的屏幕 GI 反馈。
+
+仅 FixedDepth 使用 `comparisonHitRadiance()`：可见性、材质正反面、
 自发光、解析灯、采样发光三角形、环境直接光一致。连续 BSDF 使用相同 NEE，
 Standard delta 反射使用单独可见性射线，只读取直接发光面或环境。
 不会读取缓存、前一帧 GI 或在另一个非发光面继续反弹。
 RTDGI 的 reservoir、validation、temporal/spatial reuse 和滤波数学保留。
 
 缓存的 prepare、scroll、update、shader lookup、debug probe/surface 查询全部
-在该契约下停用。`cacheResourceStats` 报告 active cache 为 None；原来已经分配但
-停用的后端资源仍属于 inactive allocations，不算作活动 cache。退出共同照明时
+在 FixedDepth 下停用。`cacheResourceStats` 报告 active cache 为 None；原来已经分配但
+停用的后端资源仍属于 inactive allocations，不算作活动 cache。退出 FixedDepth 时
 重新初始化相应后端；普通 FG 与简化 Screen Probe 互切不清空暖缓存。
 
-主表面的解析灯、环境/面光源直接高光、镜面直接反射和自发光走共同着色。
+两成熟模式的 CommonCache 和 FixedDepth 保留共同主表面着色：解析灯、环境/面光源
+直接高光、镜面直接反射和自发光。
 `FixedDepthComparison` 对主表面直接光单独做轻量重投影；静止 FP32 累积，移动
 最多 16 帧，检查上帧深度、实例与法线。光源变化、几何遮挡物运动会使这层历史
 失效，避免长静止后阴影冻结。它不参与 B 点 GI 反馈。

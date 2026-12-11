@@ -27,6 +27,10 @@
     "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeImportanceSampling.cpp": "f6bbfb893f9ed420a28b2657e88eaacf5c973fd3ffc08624b6f94867e4001b3f",
     "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeTracing.cpp": "386d415180a4aa424c6d7a29adf17d706aa19266f35a7f792ac38bfb86ff0708",
     "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenSpaceBentNormal.cpp": "c84c31c2b9aca3b8448a16dbe3b8a14d3d974b847459dc26700eb5663ca3a3e5",
-    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenShortRangeAOHardwareRayTracing.cpp": "9e4cd96f8d4227735447569dee36124a53a241ca48317e190f3c6d3c4b4d59e8"
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenShortRangeAOHardwareRayTracing.cpp": "9e4cd96f8d4227735447569dee36124a53a241ca48317e190f3c6d3c4b4d59e8",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSceneRendering.cpp": "bc9eb49be840d4535d984205b871673b4c86cbfb25b5fa18b5e4680b7dd55420",
+    "Engine/Shaders/Private/StochasticLighting/StochasticLightingTileClassification.usf": "c4fe29a5e3ffc7ca87c8823cb3af8ce6a3976132b1069b627a13b4fe276f1d19",
+    "Engine/Shaders/Private/Lumen/LumenHardwareRayTracingCommon.ush": "69d01f0d808eb62d50a68435f50cd1c350e774f328cfac8793220a21c4a1eb11",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenHardwareRayTracingCommon.cpp": "19ac1498d09665bf76d0851c9cfa057488a7e18862f0e9075cde096712e0988d"
   }
 }

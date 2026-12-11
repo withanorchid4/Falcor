@@ -28,7 +28,7 @@ try:
         (OUT/'progress.json').write_text(json.dumps(records,indent=2))
     for mode in ('LumenScreenProbeGather','KajiyaRTDGI'):
         m.resizeFrameBuffer(160,120)
-        g=factory(comparison_mode=mode)
+        g=factory(comparison_mode=mode,lighting_mode='FixedDepth')
         for channel in ('GI.color','GI.indirect','GI.unfilteredColor','Accumulate.output','Visibility.posW'):g.markOutput(channel)
         m.addGraph(g);m.setActiveGraph(g);m.loadScene(str(OUT/'noise.pyscene'))
         m.clock.pause();m.scene.animated=False
@@ -48,7 +48,7 @@ try:
     # Four backend selectors must be observationally identical with cache-free lighting.
     for backend in ('ddgi','wc','sharc','kajiya'):
         m.resizeFrameBuffer(321,181)
-        g=factory(backend=backend);g.markOutput('GI.indirect');g.markOutput('GI.color');g.markOutput('Accumulate.output')
+        g=factory(backend=backend,lighting_mode='FixedDepth');g.markOutput('GI.indirect');g.markOutput('GI.color');g.markOutput('Accumulate.output')
         m.addGraph(g);m.setActiveGraph(g);m.loadScene(str(OUT/'noise.pyscene'))
         p=g.getPass('GI');p.set_properties({'gatherRayStats':True,'showProbes':True})
         for _ in range(16):renderFrame()
@@ -58,7 +58,7 @@ try:
     helper=runpy.run_path(str(ROOT/'tests/ddgi/four_gi_scene_benchmark.py'),run_name='lumen_scene_helper')
     for mode in ('LumenScreenProbeGather','KajiyaRTDGI'):
         m.resizeFrameBuffer(640,360)
-        g=factory(comparison_mode=mode);g.markOutput('GI.color');g.markOutput('GI.indirect')
+        g=factory(comparison_mode=mode,lighting_mode='FixedDepth');g.markOutput('GI.color');g.markOutput('GI.indirect')
         m.addGraph(g);m.setActiveGraph(g)
         loading=time.monotonic();m.loadScene(str(ROOT/'scripts/scenes/SponzaLambert.pyscene'))
         helper['configure_scene'](m,{'sun_override':'Atrium Sun'})

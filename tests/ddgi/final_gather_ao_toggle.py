@@ -17,7 +17,7 @@ sceneBuilder.addMeshInstance(sceneBuilder.addNode('Blocker',Transform(translatio
 """
     (OUT/'ao.pyscene').write_text(scene)
     factory=runpy.run_path(str(ROOT/'scripts/LumenScreenProbeGather.py'),init_globals={'m':NoRegister()})['render_graph_LumenScreenProbeGather']
-    g=factory();g.markOutput('GI.color');g.markOutput('GI.indirect');g.markOutput('Accumulate.output')
+    g=factory(lighting_mode='FixedDepth');g.markOutput('GI.color');g.markOutput('GI.indirect');g.markOutput('Accumulate.output')
     m.resizeFrameBuffer(160,120);m.addGraph(g);m.setActiveGraph(g);m.loadScene(str(OUT/'ao.pyscene'))
     m.clock.pause();m.scene.animated=False
     p=g.getPass('GI');p.set_properties({'gatherRayStats':True})

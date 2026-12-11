@@ -5,6 +5,33 @@
 void RTXGIDDGI::prepareLumenScreenProbe(RenderContext* context, uint2 dim)
 {
     auto& l = mLumenScreenProbe;
+    // UE UpdateGlobalLightingState: track the first active directional light
+    // and sky independently; only a >4x change invalidates SCREEN history.
+    // Directional importance history and the jitter sequence remain intact.
+    auto peak = [](float3 color) { return std::max(color.x, std::max(color.y, color.z)); };
+    float sun = 0.f, sky = 0.f;
+    if (mpScene->useAnalyticLights())
+    {
+        for (uint32_t i = 0; i < mpScene->getLightCount(); ++i)
+        {
+            const auto& light = mpScene->getLight(i);
+            if (light->isActive() && light->getType() == LightType::Directional)
+            { sun = peak(light->getIntensity()); break; }
+        }
+    }
+    if (mpScene->useEnvLight())
+    {
+        const auto& env = mpScene->getEnvMap();
+        sky = peak(env->getIntensity() * env->getTint());
+    }
+    auto largeChange = [](float previous, float current)
+    {
+        const float ratio = std::max(previous, .00001f) / std::max(current, .00001f);
+        return ratio > 4.f || ratio < .25f;
+    };
+    const bool lightingChanged = l.globalLightingValid &&
+        (largeChange(l.previousSunIntensity, sun) || largeChange(l.previousSkyIntensity, sky));
+    l.previousSunIntensity = sun; l.previousSkyIntensity = sky; l.globalLightingValid = true;
     const auto flags = ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess;
     if (!l.blueNoise)
     {
@@ -73,6 +100,7 @@ void RTXGIDDGI::prepareLumenScreenProbe(RenderContext* context, uint2 dim)
         context->clearUAV(l.historyRadiance->getUAV().get(), uint4(0));
     }
     context->clearUAV(l.counters->getUAV().get(), uint4(0));
+    l.screenHistoryValid = l.valid && !lightingChanged;
     l.stageMask = 0;
 }
 
@@ -84,7 +112,11 @@ void RTXGIDDGI::bindLumenScreenProbe(const ShaderVar& root, const RayProgram& pr
     cb["gLspGrid"] = l.grid; cb["gLspCapacity"] = l.capacity;
     cb["gLspAdaptiveCapacity"] = l.adaptiveCapacity; cb["gLspFrame"] = l.frame;
     cb["gLspAOEnabled"] = mOptions.lumenScreenProbeAO;
+    cb["gLspStochasticInterpolation"] = mOptions.lumenScreenProbeStochasticInterpolation;
+    cb["gLspReconstructionJitter"] = mOptions.lumenScreenProbeReconstructionJitter;
+    cb["gLspTemporalMaxFrames"] = float(mOptions.lumenScreenProbeTemporalMaxFrames);
     cb["gLspValid"] = uint32_t(l.valid); cb["gLspSpatialPass"] = l.spatialPass;
+    cb["gLspScreenHistoryValid"] = l.screenHistoryValid;
     cb["gLspPreviousViewProj"] = l.previousViewProj; cb["gLspPreviousView"] = l.previousView;
     root["gLspDispatchArgs"] = &program == &l.args ? l.dispatchArgs : ref<Buffer>();
     root["gLspDisocclusion"] = l.disocclusion; root["gLspTraceMoving"] = l.traceMoving; root["gLspMoving"] = l.moving;

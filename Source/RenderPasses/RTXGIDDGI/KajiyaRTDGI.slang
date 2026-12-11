@@ -219,8 +219,8 @@ float3 krtTriangleDirect(ShadingData sd,float3 rho,uint2 tracePixel,bool validat
 }
 float3 krtHitRadiance(float3 origin, ShadingData b, HitInfo hit, float3 direction, float distance, uint2 tracePixel,bool validation,inout SampleGenerator sg)
 {
-#if FG_FIXED_DEPTH
-    return comparisonHitRadiance(b, sg);
+#if FG_FIXED_DEPTH || FG_COMMON_LIGHTING
+    return commonGatherHitRadiance(origin, b, direction, distance, sg);
 #else
 #if KAJIYA_CACHE
     // Match the native two-sided GBuffer policy before constructing either branch.
@@ -280,7 +280,7 @@ KrtSample krtTrace(float3 origin, float3 direction, float maxDistance,uint2 trac
         ShadingData b=loadTriangleSurface(HitInfo(payload.hit),direction);
         if (validSurface(b))
         {
-#if KAJIYA_CACHE && !FG_FIXED_DEPTH
+#if KAJIYA_CACHE && !FG_FIXED_DEPTH && !FG_COMMON_LIGHTING
             b.mtl.setDoubleSided(true);
 #endif
             let material=gScene.materials.getMaterialInstance(b,ExplicitLodTextureSampler(0.f));

@@ -14,7 +14,10 @@ cbuffer LumenScreenProbeCB
     uint2 gLspGrid;
     uint gLspCapacity, gLspAdaptiveCapacity;
     uint gLspFrame, gLspValid, gLspSpatialPass;
+    bool gLspScreenHistoryValid;
     bool gLspAOEnabled;
+    bool gLspStochasticInterpolation, gLspReconstructionJitter;
+    float gLspTemporalMaxFrames;
     float4x4 gLspPreviousViewProj;
     float4x4 gLspPreviousView;
 };
@@ -49,6 +52,13 @@ uint lspUniformCount() { return gLspGrid.x * gLspGrid.y; }
 uint lspCount() { return lspUniformCount() + min(gLspCounters[0], gLspAdaptiveCapacity); }
 uint lspIndex(uint2 p) { return p.x + p.y * gLspGrid.x; }
 uint2 lspCoord(uint i) { return uint2(i % gLspGrid.x, i / gLspGrid.x); }
+// Uniform probe pixels are clamped for GBuffer access. Keep their atlas tile
+// identity even when the jittered last tile lies outside the viewport.
+uint2 lspProbeTile(uint i, LspProbe p)
+{
+    if (i < lspUniformCount()) return lspCoord(i);
+    return uint2(max(int2(p.pixel)-int2(lspJitter(gLspFrame)),0))/16u;
+}
 float2 lspHammersley(uint i, uint n, uint2 random)
 {
     return float2(frac(float(i) / n + float(random.x) / 65536.f), float((reversebits(i) >> 16) ^ random.y) / 65536.f);
@@ -221,7 +231,10 @@ void lspScreenData(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     int2 offset=int2((float2(lane&7u,lane>>3u)+.5f)*4.f-16.f);
     if(lane==36u) offset=0;
     LspProbe n=lspLoadProbe(uint2(clamp(int2(p.pixel)+offset,int2(0),int2(gFrameDim)-1)));
-    bool accepted=p.valid && n.valid && (lspPlaneWeight(n,p).x>.01f || lane==36u);
+    // GatherScreenData measures the receiver plane relative to PROBE depth;
+    // interpolation elsewhere intentionally uses receiver depth instead.
+    float relative=dot(p.position-n.position,n.normal)/max(p.depth,1e-5f);
+    bool accepted=p.valid && n.valid && (exp2(-10000.f*relative*relative)>.01f || lane==36u);
     float basis[9]; lspBasis(n.normal,basis);
     lspSharedValid[lane]=accepted?1u:0u;
     lspSharedDisoccluded[lane]=accepted && lspHistoryFrameCount(n)<4.f?1u:0u;
@@ -265,7 +278,7 @@ bool lspHistoryTapValid(LspProbe p, float4 geometry)
 }
 float lspHistoryFrameCount(LspProbe p)
 {
-    if(!gLspValid || !p.valid) return 0.f;
+    if(!gLspScreenHistoryValid || !p.valid) return 0.f;
     float2 uv=lspPreviousUV(p);
     if(any(uv<0.f) || any(uv>=1.f)) return 0.f;
     float2 coord=uv*float2(gFrameDim)-.5f,f=frac(coord); int2 base=int2(floor(coord));
@@ -372,7 +385,7 @@ void lspTrace()
     uint info=gLspRayInfo[i*64u+lane];
     uint resolution=16u>>((info>>12u)&15u);
     uint2 xy=uint2(info&63u,(info>>6u)&63u);
-    uint2 tile=uint2(max(int2(p.pixel)-int2(lspJitter(gLspFrame)),0))/16u;
+    uint2 tile=lspProbeTile(i,p);
     float3 direction=lspDirection((float2(xy)+lspNoise(tile,gLspFrame&7u))/float(resolution));
     // The same triangle visibility and alpha testing as RTDGI. Bias uses the
     // geometric normal of the receiver, not a normal-mapped direction.
@@ -392,7 +405,7 @@ void lspTrace()
         SampleGenerator sg=SampleGenerator(p.pixel,gFrameCount*64u+lane);
         if(validSurface(b))
         {
-            radiance=comparisonHitRadiance(b,sg);
+            radiance=commonGatherHitRadiance(ray.Origin,b,direction,distance,sg);
             float primarySpeed=length(p.position-lspPreviousPosition(p));
             float hitSpeed=length(b.posW-gScene.getPrevPosW(HitInfo(payload.hit)));
             gLspTraceMoving[i*64u+lane]=abs(primarySpeed-hitSpeed)/max(p.depth,1.f)>.005f?1u:0u;
@@ -424,7 +437,7 @@ void lspShortAO()
     LspProbe p=lspLoadProbe(lspAOPixel(pixel));
     if(!p.valid) { gLspShortAO[pixel]=float4(0.f,0.f,0.f,1.f); return; }
     float3 t=normalize(cross(abs(p.normal.z)<.999f?float3(0,0,1):float3(0,1,0),p.normal));
-    float3 b=cross(p.normal,t), unoccluded=0.f,bent=0.f; float visibility=0.f;
+    float3 b=cross(p.normal,t), unoccluded=0.f,bent=0.f;
     // MaxScreenTraceFraction.x=32/width; UE projection multiplier is depth/proj[0][0].
     float distance=(64.f/float(gFrameDim.x))*p.depth/abs(gScene.camera.data.projMat[0][0]);
     ShadingData sd=loadTriangleSurface(HitInfo(gVBuffer[p.pixel]),primaryRayDirection(p.pixel));
@@ -440,10 +453,13 @@ void lspShortAO()
         float normalBias=lerp(max(.0001f,bias),.0001f,saturate(dot(p.normal,direction)));
         float3 origin=p.position-cameraOffset+p.normal*normalBias;
         bool visible=traceShadow(origin,direction,max(distance,1e-5f),6u);
-        unoccluded+=direction;bent+=direction*(visible?1.f:0.f);visibility+=visible?1.f:0.f;
+        unoccluded+=direction;bent+=direction*(visible?1.f:0.f);
     }
     bent/=max(length(unoccluded),1e-5f);
-    gLspShortAO[pixel]=float4(bent,visibility*.25f);
+    // UE temporal unpacks bent direction and AO length before filtering.
+    // Averaging length-carrying vectors would darken even fully visible samples.
+    float ao=length(bent);
+    gLspShortAO[pixel]=float4(bent/max(ao,1e-5f),ao);
 }
 float4 lspReadAO(uint2 pixel,LspProbe p)
 {
@@ -457,7 +473,9 @@ float4 lspReadAO(uint2 pixel,LspProbe p)
         float w=((c&1u)?f.x:1.f-f.x)*((c&2u)?f.y:1.f-f.y)*lspPlaneWeight(p,sample).x;
         value+=gLspShortAO[q]*w;total+=w;
     }
-    return total>1e-5f?value/total:float4(p.normal,1.f);
+    value=total>1e-5f?value/total:float4(p.normal,1.f);
+    value.xyz/=max(length(value.xyz),1e-5f);
+    return value;
 }
 [numthreads(8,8,1)]
 void lspAOUpsample(uint3 id:SV_DispatchThreadID)
@@ -485,7 +503,7 @@ void lspScatter(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     if(p.valid)
     {
         uint info=gLspRayInfo[i*64u+lane], resolution=16u>>((info>>12u)&15u);
-        uint2 tile=uint2(max(int2(p.pixel)-int2(lspJitter(gLspFrame)),0))/16u;
+        uint2 tile=lspProbeTile(i,p);
         float2 xy=(float2(info&63u,(info>>6u)&63u)+lspNoise(tile,gLspFrame&7u))*8.f/float(resolution)-.5f;
         int2 q=int2(floor(xy))+int2(frac(xy)>=lspNoise(tile,(gLspFrame&7u)+32u)); q=lspWrap(q);
         uint dest=uint(q.x+q.y*8);
@@ -517,7 +535,7 @@ void lspSpatial(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     LspProbe p=gLspProbes[i];
     float4 current=gLspRadiance[i*64u+lane];
     float3 sum=current.w>=0.f?current.rgb:float3(0.f); float total=current.w>=0.f?1.f:0.f;
-    uint2 tile=uint2(max(int2(p.pixel)-int2(lspJitter(gLspFrame)),0))/16u;
+    uint2 tile=lspProbeTile(i,p);
     float3 direction=lspDirection((float2(lane&7u,lane>>3u)+lspNoise(tile,gLspFrame&7u))/8.f);
     bool strongFilter=gLspMoving[i]>.01f;
     bool relaxAngle=gLspDisocclusion[i]!=0u || strongFilter;
@@ -599,7 +617,7 @@ void lspIntegrate(uint3 id:SV_DispatchThreadID)
     float2 offset=(lspNoise(pixel,gLspFrame)*2.f-1.f)*16.f*jitterWidth;
     LspProbe jittered=lspLoadProbe(uint2(clamp(float2(pixel)+offset,0.f,float2(gFrameDim)-1.f)));
     float relative=dot(jittered.position-p.position,p.normal)/max(p.depth,1e-5f);
-    if(jittered.valid && exp2(-1000000.f*relative*relative)>.01f) noiseOffset=offset;
+    if(gLspReconstructionJitter && jittered.valid && exp2(-1000000.f*relative*relative)>.01f) noiseOffset=offset;
     lspWeights(p,true,indices,weights,fallback,noiseOffset);
     float total=dot(weights,float4(1.f)); bool valid=total>=.01f;
     if(!valid) { weights=fallback; total=dot(weights,float4(1.f)); valid=total>=.01f; }
@@ -610,10 +628,22 @@ void lspIntegrate(uint3 id:SV_DispatchThreadID)
         weights/=total;
         // Native default: stochastic single-probe interpolation. The geometry
         // jitter and scalar sample are decorrelated using the blue-noise period.
-        float random=min(lspNoise(pixel,gLspFrame+32u).x,.99f);
-        uint chosen=random>=weights.x+weights.y+weights.z?3u:random>=weights.x+weights.y?2u:random>=weights.x?1u:0u;
-        irradiance=lspSampleIrradiance(indices[chosen],p.normal);
-        moving=gLspMoving[indices[chosen]];
+        if(gLspStochasticInterpolation)
+        {
+            float random=min(lspNoise(pixel,gLspFrame+32u).x,.99f);
+            uint chosen=random>=weights.x+weights.y+weights.z?3u:random>=weights.x+weights.y?2u:random>=weights.x?1u:0u;
+            irradiance=lspSampleIrradiance(indices[chosen],p.normal);
+            moving=gLspMoving[indices[chosen]];
+        }
+        else
+        {
+            [unroll] for(uint c=0;c<4;++c)
+            {
+                if(weights[c]<=0.f) continue;
+                irradiance+=lspSampleIrradiance(indices[c],p.normal)*weights[c];
+                moving+=gLspMoving[indices[c]]*weights[c];
+            }
+        }
     }
     gLspResolved[pixel]=float4(max(irradiance/M_PI,0.f),(valid?1.f:-1.f)*max(moving,.001f));
 }
@@ -627,10 +657,10 @@ void lspTemporal(uint3 id:SV_DispatchThreadID)
     float4 ao=0.f;
     if(gLspAOEnabled) ao=gLspAOFull[pixel];
     float2 uv=lspPreviousUV(p);
-    if(p.valid && gLspValid && all(uv>=0.f) && all(uv<1.f))
+    if(p.valid && gLspScreenHistoryValid && all(uv>=0.f) && all(uv<1.f))
     {
         float2 coord=uv*float2(gFrameDim)-.5f, f=frac(coord); int2 base=int2(floor(coord));
-        float3 history=0.f; float historyFrames=0.f, weight=0.f; float4 historyAO=0.f;
+        float3 history=0.f; float historyFrames=0.f, historyFast=0.f, weight=0.f; float4 historyAO=0.f;
         for(uint c=0;c<4;++c)
         {
             int2 q=base+int2(c&1u,c>>1u);
@@ -641,22 +671,16 @@ void lspTemporal(uint3 id:SV_DispatchThreadID)
             float w=((c&1u)?f.x:1.f-f.x)*((c&2u)?f.y:1.f-f.y);
             float4 h=gLspLightingHistory[q];
             history+=h.rgb*w; historyFrames+=h.w*w; weight+=w;
+            historyFast+=max(0.f,geometry.w-1.f)*w;
             if(gLspAOEnabled) historyAO+=gLspAOHistory[q]*w;
         }
         if(weight>1e-5f)
         {
-            history/=weight; frames=min(historyFrames/weight+1.f,10.f);
+            history/=weight; frames=min(historyFrames/weight+1.f,gLspTemporalMaxFrames);
             float fast=saturate(min((saturate(abs(current.w)*10.f)-.2f)/.8f,.9f));
             // Preserve the previous fast-update amount to speed recovery around moving surfaces.
-            float previousFast=0.f;
-            for(uint c=0;c<4;++c)
-            {
-                int2 q=base+int2(c&1u,c>>1u);
-                if(any(q<0)||any(q>=int2(gFrameDim))) continue;
-                if(!lspHistoryTapValid(p,gLspGeometryHistory[q])) continue;
-                previousFast=max(previousFast,max(0.f,gLspGeometryHistory[q].w-1.f));
-            }
-            frames=min(frames,(1.f-max(fast,previousFast))*10.f);
+            float previousFast=min(historyFast/weight,.9f);
+            frames=min(frames,(1.f-max(fast,previousFast))*gLspTemporalMaxFrames);
             float alpha=1.f/(1.f+frames);
             if(current.w<0.f && frames>=1.f) alpha=1.f/(1.f+4.f*frames);
             result=lerp(history,result,alpha);
@@ -677,7 +701,12 @@ void lspTemporal(uint3 id:SV_DispatchThreadID)
     }
     float newFast=saturate(min((saturate(abs(current.w)*10.f)-.2f)/.8f,.9f));
     gLspGeometryOut[pixel]=float4(p.position,p.valid?1.f+newFast:0.f);
-    gLspLightingOut[pixel]=float4(result,frames); if(gLspAOEnabled) gLspAOOut[pixel]=ao;
+    gLspLightingOut[pixel]=float4(result,frames);
+    if(gLspAOEnabled)
+    {
+        ao.xyz/=max(length(ao.xyz),1e-5f);
+        gLspAOOut[pixel]=ao;
+    }
     float3 indirect=0.f;
     if(p.valid)
     {
@@ -685,7 +714,7 @@ void lspTemporal(uint3 id:SV_DispatchThreadID)
         let material=gScene.materials.getMaterialInstance(sd,ExplicitLodTextureSampler(0.f),primaryMaterialHints());
         float3 albedo=material.getProperties(sd).diffuseReflectionAlbedo;
         float3 aoFactor=1.f;
-        if(gLspAOEnabled) aoFactor=lspAOMultiBounce(min(albedo,.5f),saturate(length(ao.xyz)));
+        if(gLspAOEnabled) aoFactor=lspAOMultiBounce(min(albedo,.5f),saturate(ao.w));
         indirect=result*aoFactor*albedo*gIntensity;
     }
     indirect=finiteRadiance(indirect,3u);

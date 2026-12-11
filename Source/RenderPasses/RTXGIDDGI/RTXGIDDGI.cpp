@@ -63,6 +63,10 @@ void registerBindings(pybind11::module& module)
     pass.def_property_readonly("capture_pipeline_stats", [](const RTXGIDDGI& self) { return self.getProbePipelineStats().toPython(); });
     pass.def_property_readonly("capture_stats", [](const RTXGIDDGI& self) { return self.getProbeCaptureStats().toPython(); });
     pass.def_property_readonly("stats", [](const RTXGIDDGI& self) { return self.getStats().toPython(); });
+    pass.def("get_gather_diagnostic_texture", &RTXGIDDGI::getGatherDiagnosticTexture,
+        "Read an existing internal texture for offline gather diagnosis; does not enable or alter rendering stages.");
+    pass.def("get_gather_diagnostic_buffer", &RTXGIDDGI::getGatherDiagnosticBuffer,
+        "Read an existing internal buffer for offline gather diagnosis; does not alter rendering stages.");
 }
 }
 
@@ -192,8 +196,12 @@ Properties RTXGIDDGI::getProperties() const
     p["wrcCellsOpacity"] = mOptions.wrcCellsOpacity;
     p["finalGatherMode"] = mOptions.lumenScreenProbeGather ? "LumenScreenProbeGather" : mOptions.screenProbeGather ? "ScreenProbeGather" : mOptions.kajiyaRTDGI ? "KajiyaRTDGI" : "Traditional";
     p["comparisonLighting"] = mOptions.comparisonLighting;
+    p["gatherLightingMode"] = std::string(gatherLightingModeName());
     p["kajiyaRTDGIAO"] = mOptions.kajiyaRTDGIAO;
     p["lumenScreenProbeAO"] = mOptions.lumenScreenProbeAO;
+    p["lumenScreenProbeStochasticInterpolation"] = mOptions.lumenScreenProbeStochasticInterpolation;
+    p["lumenScreenProbeReconstructionJitter"] = mOptions.lumenScreenProbeReconstructionJitter;
+    p["lumenScreenProbeTemporalMaxFrames"] = mOptions.lumenScreenProbeTemporalMaxFrames;
     p["gatherRayStats"] = mOptions.gatherRayStats;
     p["screenProbeAdaptiveAllocationFraction"] = mOptions.screenProbeAdaptiveAllocationFraction;
     if (mOptions.kajiyaRTDGI || mOptions.screenProbeGather || mOptions.lumenScreenProbeGather)
@@ -228,6 +236,11 @@ void RTXGIDDGI::setProperties(const Properties& properties)
     bool refreshLighting = false;
     for (const auto& [name, value] : properties)
     {
+        if (name == "gatherLightingMode") continue; // Parsed after algorithm selection; independent of dictionary order.
+        // Keep the long legacy else-if chain below MSVC's nesting limit.
+        if (name == "lumenScreenProbeStochasticInterpolation") { next.lumenScreenProbeStochasticInterpolation = value; continue; }
+        if (name == "lumenScreenProbeReconstructionJitter") { next.lumenScreenProbeReconstructionJitter = value; continue; }
+        if (name == "lumenScreenProbeTemporalMaxFrames") { next.lumenScreenProbeTemporalMaxFrames = value; continue; }
         refreshLighting |= name != "showWrcCells" && name != "wrcCellsXRay" &&
                            name != "wrcCellsLod" && name != "wrcCellsOpacity";
         if (name == "worldCache") next.worldCache = value;
@@ -351,6 +364,24 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         else if (name == "wrcCellsOpacity") next.wrcCellsOpacity = value;
         else FALCOR_THROW("Unknown RTXGIDDGI property '{}'.", name);
     }
+    if (properties.has("gatherLightingMode"))
+    {
+        const std::string lighting = properties["gatherLightingMode"];
+        FALCOR_CHECK(lighting == "CommonCache" || lighting == "FixedDepth" || lighting == "KajiyaNative", "Unknown gatherLightingMode '{}'.", lighting);
+        next.gatherLightingMode = lighting == "FixedDepth" ? GatherLightingMode::FixedDepth :
+            lighting == "KajiyaNative" ? GatherLightingMode::KajiyaNative : GatherLightingMode::CommonCache;
+        FALCOR_CHECK(next.kajiyaRTDGI || next.gatherLightingMode != GatherLightingMode::KajiyaNative, "KajiyaNative lighting requires KajiyaRTDGI.");
+    }
+    else if (properties.has("comparisonLighting"))
+    {
+        // Old true means the fixed-depth experiment; old RTDGI false restores
+        // its original screen-feedback path. Explicit new mode takes precedence.
+        next.gatherLightingMode = next.comparisonLighting ? GatherLightingMode::FixedDepth :
+            next.kajiyaRTDGI ? GatherLightingMode::KajiyaNative : GatherLightingMode::CommonCache;
+    }
+    if (!next.kajiyaRTDGI && next.gatherLightingMode == GatherLightingMode::KajiyaNative)
+        next.gatherLightingMode = GatherLightingMode::CommonCache;
+    next.comparisonLighting = next.gatherLightingMode == GatherLightingMode::FixedDepth;
     GatherPreferences preferences;
     FALCOR_CHECK(std::isfinite(next.screenProbeAdaptiveAllocationFraction) && next.screenProbeAdaptiveAllocationFraction >= 0.f &&
         next.screenProbeAdaptiveAllocationFraction <= 8.f, "Adaptive screen-probe allocation fraction must be 0..8.");
@@ -362,6 +393,8 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         next.useRTXDI = false; next.useWRC = false; next.commonCacheGather = true;
         next.gatherDiffuse = true; next.gatherSpecular = false;
     }
+    if (next.finalGather && next.gatherLightingMode == GatherLightingMode::CommonCache)
+        next.commonCacheGather = true;
     FALCOR_CHECK(all(next.counts >= uint3(2)) && all(next.counts <= uint3(32)), "DDGI gridCounts must be 2..32 per axis.");
     FALCOR_CHECK(next.probesPerFrame >= 1 && next.probesPerFrame <= 32768, "Probe budget must be 1..32768.");
     if (!next.captureOnly && (next.batchProbeUpdates != mOptions.batchProbeUpdates || next.probesPerFrame != mOptions.probesPerFrame || next.wrapProbeBatches != mOptions.wrapProbeBatches)) mResetPending = true;
@@ -505,24 +538,43 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         mLumenScreenProbe = {};
         mComparisonDirectState = {};
         const bool wasFixed = fixedDepthGather();
-        const bool willBeFixed = next.lumenScreenProbeGather || (next.kajiyaRTDGI && next.comparisonLighting);
+        const bool willBeFixed = next.finalGather && next.gatherLightingMode == GatherLightingMode::FixedDepth;
         if (wasFixed && !willBeFixed) mResetPending = mReallocate = mWorldCacheReset = mKjReset = true;
         mRestirResetPending = true;
         mRebuildPrograms = true;
         requestRecompile();
     }
-    if (next.comparisonLighting != mOptions.comparisonLighting)
+    if (next.gatherLightingMode != mOptions.gatherLightingMode)
     {
         ++mGatherMethodEpoch;
         mKajiyaRTDGI.reset = true;
         mLumenScreenProbe.reset = true;
+        mComparisonDirectState.reset = true;
         const bool wasFixed = fixedDepthGather();
-        const bool willBeFixed = next.lumenScreenProbeGather || (next.kajiyaRTDGI && next.comparisonLighting);
+        const bool willBeFixed = next.finalGather && next.gatherLightingMode == GatherLightingMode::FixedDepth;
         if (wasFixed && !willBeFixed) mResetPending = mReallocate = mWorldCacheReset = mKjReset = true;
         mOptionsChanged = true; mRebuildPrograms = true;
     }
+    // FixedDepth is dormant when Traditional's FG checkbox is off. Reactivate
+    // the backend even if only that checkbox (rather than lighting mode) changed.
+    if (fixedDepthGather() != (next.finalGather && next.gatherLightingMode == GatherLightingMode::FixedDepth))
+    {
+        ++mGatherMethodEpoch;
+        mRebuildPrograms = mOptionsChanged = true;
+        mComparisonDirectState.reset = true;
+        if (fixedDepthGather()) mResetPending = mReallocate = mWorldCacheReset = mKjReset = true;
+    }
     if (next.kajiyaRTDGIAO != mOptions.kajiyaRTDGIAO) mKajiyaRTDGI.reset = true;
     if (next.lumenScreenProbeAO != mOptions.lumenScreenProbeAO) mLumenScreenProbe.reset = true;
+    FALCOR_CHECK(next.lumenScreenProbeTemporalMaxFrames >= 1u && next.lumenScreenProbeTemporalMaxFrames <= 64u,
+        "Lumen Screen Probe temporal history must be between 1 and 64 frames.");
+    if (next.lumenScreenProbeStochasticInterpolation != mOptions.lumenScreenProbeStochasticInterpolation ||
+        next.lumenScreenProbeReconstructionJitter != mOptions.lumenScreenProbeReconstructionJitter ||
+        next.lumenScreenProbeTemporalMaxFrames != mOptions.lumenScreenProbeTemporalMaxFrames)
+    {
+        mLumenScreenProbe.reset = true;
+        if (next.lumenScreenProbeGather) { ++mGatherMethodEpoch; mOptionsChanged = true; }
+    }
     if ((next.kajiyaRTDGI && next.kajiyaRTDGIAO != mOptions.kajiyaRTDGIAO) ||
         (next.lumenScreenProbeGather && next.lumenScreenProbeAO != mOptions.lumenScreenProbeAO))
     {
@@ -683,6 +735,8 @@ void RTXGIDDGI::buildRayProgram(RayProgram& ray, const char* shader, const char*
     defines.add(mpSampleGenerator->getDefines());
     defines.add("PAD_RANDOM_NUMBERS", "0");
     defines.add("FG_FIXED_DEPTH", fixedDepthGather() ? "1" : "0");
+    defines.add("FG_COMMON_LIGHTING", mOptions.gatherLightingMode == GatherLightingMode::CommonCache ? "1" : "0");
+    defines.add("FG_SHARED_PRIMARY", sharedPrimaryGather() ? "1" : "0");
     defines.add("LUMEN_SCREEN_PROBE_GATHER", mOptions.lumenScreenProbeGather ? "1" : "0");
     defines.add("SCREEN_PROBE_GATHER", mOptions.screenProbeGather ? "1" : "0");
     ray.program = Program::create(mpDevice, desc, defines);
@@ -702,9 +756,9 @@ void RTXGIDDGI::buildRayProgram(RayProgram& ray, const char* shader, const char*
         computeDesc.addTypeConformances(mpScene->getTypeConformances());
         auto computeDefines = defines;
         computeDefines.add("KAJIYA_RTDGI", mOptions.kajiyaRTDGI ? "1" : "0");
-        computeDefines.add("KAJIYA_CACHE", mOptions.kajiya ? "1" : "0");
-        computeDefines.add("LUMEN_WORLD_CACHE", mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya ? "1" : "0");
-        computeDefines.add("SHARC_CACHE", mOptions.sharc ? "1" : "0");
+        computeDefines.add("KAJIYA_CACHE", !fixedDepthGather() && mOptions.kajiya ? "1" : "0");
+        computeDefines.add("LUMEN_WORLD_CACHE", !fixedDepthGather() && mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya ? "1" : "0");
+        computeDefines.add("SHARC_CACHE", !fixedDepthGather() && mOptions.sharc ? "1" : "0");
         computeDefines.add("COMMON_CACHE_GATHER", mOptions.commonCacheGather ? "1" : "0");
         ray.compute = ComputePass::create(mpDevice, computeDesc, computeDefines, false);
         ray.compute->getProgram()->setTypeConformances(mpScene->getTypeConformances());
@@ -722,7 +776,7 @@ void RTXGIDDGI::createPrograms()
     buildRayProgram(mTrace, kRayShader, "traceProbes");
     buildRayProgram(mRender, kRayShader, "render");
     buildRayProgram(mHalfGather, kRayShader, "gatherHalf");
-    if (fixedDepthGather()) buildRayProgram(mComparisonDirect, kRayShader, "fgComparisonDirect");
+    if (sharedPrimaryGather()) buildRayProgram(mComparisonDirect, kRayShader, "fgComparisonDirect");
     if (mOptions.lumenScreenProbeGather)
     {
         auto& l = mLumenScreenProbe;
@@ -1226,6 +1280,8 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     changed |= ray.program->addDefine("LUMEN_SCREEN_PROBE_GATHER", mOptions.lumenScreenProbeGather ? "1" : "0");
     changed |= ray.program->addDefine("LSP_WORLD_MOTION", data.getTexture("mvecW") ? "1" : "0");
     changed |= ray.program->addDefine("FG_FIXED_DEPTH", fixedDepthGather() ? "1" : "0");
+    changed |= ray.program->addDefine("FG_COMMON_LIGHTING", mOptions.gatherLightingMode == GatherLightingMode::CommonCache ? "1" : "0");
+    changed |= ray.program->addDefine("FG_SHARED_PRIMARY", sharedPrimaryGather() ? "1" : "0");
     changed |= ray.program->addDefine("FG_RAY_STATS", mOptions.gatherRayStats ? "1" : "0");
     changed |= ray.program->addDefine("SCREEN_PROBE_GATHER", mOptions.screenProbeGather ? "1" : "0");
     changed |= ray.program->addDefine("KAJIYA_RTDGI", mOptions.kajiyaRTDGI ? "1" : "0");
@@ -1285,7 +1341,7 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
         if (data.getTexture("rtdgiOcclusion")) root["gKrtOcclusion"] = mOptions.kajiyaRTDGIAO ? data.getTexture("rtdgiOcclusion") : ref<Texture>();
         if (data.getTexture("mvec")) root["gMotionVectors"] = data.getTexture("mvec");
     }
-    if (fixedDepthGather() && &ray == &mComparisonDirect) bindComparisonDirect(root);
+    if (sharedPrimaryGather() && &ray == &mComparisonDirect) bindComparisonDirect(root);
     if (mOptions.gatherRayStats) root["gGatherRayCounters"] = mpGatherRayCounters;
     if (mOptions.lumenScreenProbeGather)
     {
@@ -1497,7 +1553,7 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
         mpEnvMapSampler = std::make_unique<EnvMapSampler>(mpDevice, EnvMap::create(mpDevice, safeTexture));
     }
     if (mRebuildPrograms) createPrograms();
-    if (fixedDepthGather() && mOptions.enableGI) prepareComparisonDirect(context, dim);
+    if (sharedPrimaryGather() && mOptions.enableGI) prepareComparisonDirect(context, dim);
     else mComparisonDirectState = {};
     if (mOptions.kajiyaRTDGI) prepareKajiyaRTDGI(context, dim);
     if (mOptions.lumenScreenProbeGather && mOptions.enableGI) prepareLumenScreenProbe(context, dim);
@@ -1593,7 +1649,7 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
     {
         FALCOR_PROFILE(context, "PrimaryShading");
         mpScene->raytrace(context, mRender.program.get(), mRender.vars, uint3(frameDim, 1));
-        if (fixedDepthGather() && mOptions.enableGI) executeComparisonDirect(context, data);
+        if (sharedPrimaryGather() && mOptions.enableGI) executeComparisonDirect(context, data);
     }
     if (splitGather)
     {
@@ -1718,15 +1774,45 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
     ++mFrame;
 }
 
+ref<Buffer> RTXGIDDGI::getGatherDiagnosticBuffer(const std::string& name) const
+{
+    const auto& l = mLumenScreenProbe;
+    if (name == "lspTraces") return l.traces;
+    if (name == "lspRayInfo") return l.rayInfo;
+    if (name == "lspProbes") return l.probes[l.ping ^ 1u];
+    if (name == "lspRadiance") return l.radiance[1];
+    FALCOR_THROW("Unknown gather diagnostic buffer '{}'.", name);
+}
+
+ref<Texture> RTXGIDDGI::getGatherDiagnosticTexture(const std::string& name) const
+{
+    const auto& k = mKajiyaRTDGI;
+    const auto& l = mLumenScreenProbe;
+    if (name == "krtResolved") return k.resolved;
+    if (name == "krtTemporalFiltered") return k.filtered;
+    if (name == "krtSpatialFiltered") return k.spatialFiltered;
+    if (name == "krtCandidateRadiance") return k.candidateRadiance;
+    if (name == "krtCandidateHit") return k.candidateHit;
+    if (name == "krtHalfNormal") return k.halfNormal;
+    if (name == "krtPackedNormal") return k.packedNormal;
+    if (name == "krtAO") return k.aoFinal;
+    if (name == "lspResolved") return l.resolved;
+    if (name == "lspTemporalFiltered") return l.lighting[l.ping ^ 1u];
+    if (name == "lspAO") return l.aoHistory[l.ping ^ 1u];
+    FALCOR_THROW("Unknown gather diagnostic texture '{}'.", name);
+}
+
 Properties RTXGIDDGI::getStats() const
 {
     Properties stats = getProbeCaptureStats();
     stats["cacheResourceStats"] = getCacheResourceStats();
     stats["lumenScreenProbeGather"] = mOptions.lumenScreenProbeGather;
     stats["comparisonLighting"] = fixedDepthGather();
+    stats["gatherLightingMode"] = std::string(gatherLightingModeName());
     stats["kajiyaRTDGIAO"] = mOptions.kajiyaRTDGIAO;
     stats["lumenScreenProbeAO"] = mOptions.lumenScreenProbeAO;
     stats["lumenScreenProbeFrame"] = mLumenScreenProbe.frame;
+    stats["lumenScreenProbeScreenHistoryValid"] = mLumenScreenProbe.screenHistoryValid;
     stats["lumenScreenProbeStageMask"] = mLumenScreenProbe.stageMask;
     stats["lumenScreenProbeAllocatedBytes"] = mLumenScreenProbe.allocatedBytes;
     stats["lumenScreenProbeCapacity"] = mLumenScreenProbe.capacity;
@@ -2034,18 +2120,32 @@ bool RTXGIDDGI::renderFinalGatherModeUI(Gui::Widgets& gather, Properties& proper
         gather.text("Dedicated screen gathers are not supported by AMD GI12 or raster probe capture.");
     else if (gather.dropdown("Mode", modes, mode))
         properties["finalGatherMode"] = mode == 3 ? "LumenScreenProbeGather" : mode == 2 ? "ScreenProbeGather" : mode == 1 ? "KajiyaRTDGI" : "Traditional";
+    uint32_t lighting = uint32_t(mOptions.gatherLightingMode);
+    Gui::DropdownList lightingModes = {{0, "Shared cache lighting"}, {1, "Fixed-depth direct lighting"}};
+    if (mode == uint32_t(FinalGatherMode::KajiyaRTDGI)) lightingModes.push_back({2, "Kajiya original screen feedback"});
+    else if (lighting == 2u) lighting = 0u;
+    if (gather.dropdown("Hit lighting", lightingModes, lighting))
+        properties["gatherLightingMode"] = lighting == 1u ? "FixedDepth" : lighting == 2u ? "KajiyaNative" : "CommonCache";
+    gather.tooltip("Shared cache lighting uses the selected backend at ray hits. Fixed-depth omits cached indirect light. Kajiya original feedback also reuses visible screen GI.");
     if (mode == uint32_t(FinalGatherMode::LumenScreenProbeGather))
     {
         bool ao = mOptions.lumenScreenProbeAO;
         if (gather.checkbox("Ambient occlusion (hardware RT)", ao)) properties["lumenScreenProbeAO"] = ao;
-        gather.text("Lumen directional probes: hardware RT, fixed-depth lighting, internal temporal filter.");
+        bool fourProbes = !mOptions.lumenScreenProbeStochasticInterpolation;
+        if (gather.checkbox("Four-probe interpolation", fourProbes)) properties["lumenScreenProbeStochasticInterpolation"] = !fourProbes;
+        gather.tooltip("Blend four neighboring probes instead of randomly choosing one. Adds texture reads, no extra rays.");
+        bool jitter = mOptions.lumenScreenProbeReconstructionJitter;
+        if (gather.checkbox("Reconstruction jitter", jitter)) properties["lumenScreenProbeReconstructionJitter"] = jitter;
+        gather.tooltip("Jitter the full-resolution reconstruction position. Disable to compare temporal stability and spatial artifacts.");
+        uint32_t frames = mOptions.lumenScreenProbeTemporalMaxFrames;
+        if (gather.var("Temporal history frames", frames, 1u, 64u)) properties["lumenScreenProbeTemporalMaxFrames"] = frames;
+        gather.tooltip("Default 32. Larger values reduce fluctuations but can slow lighting response and increase trails.");
+        gather.text("Lumen directional probes: hardware RT, selected hit lighting, internal temporal filter.");
     }
     if (mode == uint32_t(FinalGatherMode::KajiyaRTDGI))
     {
         bool ao = mOptions.kajiyaRTDGIAO;
         if (gather.checkbox("Ambient occlusion (screen space)", ao)) properties["kajiyaRTDGIAO"] = ao;
-        bool fixedDepth = mOptions.comparisonLighting;
-        if (gather.checkbox("Fixed-depth comparison lighting", fixedDepth)) properties["comparisonLighting"] = fixedDepth;
     }
     if (mode == uint32_t(FinalGatherMode::KajiyaRTDGI))
         gather.text("RTDGI resolves and accumulates internally. Traditional preferences are retained.");

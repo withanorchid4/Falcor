@@ -111,6 +111,8 @@ Properties RTXGIDDGI::getProperties() const
     p["commonFirstRadius"] = mOptions.commonFirstRadius;
     p["sharcUpdateDownsample"] = mOptions.sharcUpdateDownsample;
     p["kajiyaUpdateStride"] = mOptions.kajiyaUpdateStride;
+    p["kajiyaSamplesPerFrame"] = mOptions.kajiyaSamplesPerFrame;
+    p["kajiyaValidationSamplesPerFrame"] = mOptions.kajiyaValidationSamplesPerFrame;
     p["amdGI12UpdateStride"] = mOptions.amdGI12UpdateStride;
     p["sharcSceneScale"] = mOptions.sharcSceneScale;
     p["hoistNormalOct"] = mOptions.hoistNormalOct;
@@ -239,6 +241,8 @@ void RTXGIDDGI::setProperties(const Properties& properties)
     for (const auto& [name, value] : properties)
     {
         if (name == "gatherLightingMode") continue; // Parsed after algorithm selection; independent of dictionary order.
+        if (name == "kajiyaSamplesPerFrame") { next.kajiyaSamplesPerFrame = value; continue; }
+        if (name == "kajiyaValidationSamplesPerFrame") { next.kajiyaValidationSamplesPerFrame = value; continue; }
         // Keep the long legacy else-if chain below MSVC's nesting limit.
         if (name == "lumenScreenProbeStochasticInterpolation") { next.lumenScreenProbeStochasticInterpolation = value; continue; }
         if (name == "lumenScreenProbeReconstructionJitter") { next.lumenScreenProbeReconstructionJitter = value; continue; }
@@ -503,6 +507,15 @@ void RTXGIDDGI::setProperties(const Properties& properties)
     FALCOR_CHECK(next.sharcUpdateDownsample >= 1u && next.sharcUpdateDownsample <= 32u &&
         next.kajiyaUpdateStride >= 1u && next.kajiyaUpdateStride <= 64u &&
         next.amdGI12UpdateStride >= 1u && next.amdGI12UpdateStride <= 64u, "Invalid cache update budget.");
+    auto validKajiyaBudget = [](uint32_t n) { return n == 1 || n == 2 || n == 4; };
+    FALCOR_CHECK(validKajiyaBudget(next.kajiyaSamplesPerFrame) && validKajiyaBudget(next.kajiyaValidationSamplesPerFrame),
+        "Kajiya fresh and validation samples per frame must each be 1, 2 or 4.");
+    if (next.kajiya && (next.kajiyaSamplesPerFrame != mOptions.kajiyaSamplesPerFrame ||
+        next.kajiyaValidationSamplesPerFrame != mOptions.kajiyaValidationSamplesPerFrame))
+    {
+        mKjReset = true;
+        ++mGatherMethodEpoch;
+    }
     if (next.commonScaleEnabled != mOptions.commonScaleEnabled || next.commonMinCell != mOptions.commonMinCell ||
         next.commonFirstRadius != mOptions.commonFirstRadius)
     {
@@ -1900,6 +1913,8 @@ Properties RTXGIDDGI::getStats() const
     stats["commonFirstRadius"] = mOptions.commonFirstRadius;
     stats["sharcUpdateDownsample"] = mOptions.sharcUpdateDownsample;
     stats["kajiyaUpdateStride"] = mOptions.kajiyaUpdateStride;
+    stats["kajiyaSamplesPerFrame"] = mOptions.kajiyaSamplesPerFrame;
+    stats["kajiyaValidationSamplesPerFrame"] = mOptions.kajiyaValidationSamplesPerFrame;
     stats["amdGI12UpdateStride"] = mOptions.amdGI12UpdateStride;
     stats["worldCache"] = mOptions.worldCache;
     stats["sharc"] = mOptions.sharc;
@@ -2212,6 +2227,10 @@ void RTXGIDDGI::renderUI(Gui::Widgets& widgets)
         }
         widgets.tooltip("On: linear cosine-convolved SH. Off: native Geomerics nonlinear reconstruction. Clear screen accumulation after switching.");
         Properties p;
+        const Gui::DropdownList samples = {{1, "1"}, {2, "2"}, {4, "4"}};
+        uint32_t fresh = mOptions.kajiyaSamplesPerFrame, validation = mOptions.kajiyaValidationSamplesPerFrame;
+        if (widgets.dropdown("New samples per entry", samples, fresh)) p["kajiyaSamplesPerFrame"] = fresh;
+        if (widgets.dropdown("Validation samples per entry", samples, validation)) p["kajiyaValidationSamplesPerFrame"] = validation;
         if (auto gather = widgets.group("Final gather", true))
         {
             if (renderFinalGatherModeUI(gather, p))

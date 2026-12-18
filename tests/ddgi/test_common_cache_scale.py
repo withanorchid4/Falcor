@@ -73,6 +73,33 @@ class CommonScale(unittest.TestCase):
                 self.assertEqual(publications, 2)
                 self.assertEqual(sh, 8.)
 
+    def test_kajiya_native_direction_budgets(self):
+        cache = (SRC/'KajiyaCache.slang').read_text()
+        trace = (SRC/'KajiyaTrace.slang').read_text()
+        self.assertIn('uint period = 16u / samplesPerFrame;', cache)
+        self.assertIn('uint xy = sample * period + frame % period;', cache)
+        self.assertIn('uint neighbor=i^bit;', trace)
+        self.assertIn('kajiyaSamplesPerFrame = 4, kajiyaValidationSamplesPerFrame = 4', (SRC/'RTXGIDDGI.h').read_text())
+
+        def bins(count, frame):
+            period = 16 // count
+            for sample in range(count):
+                xy = sample * period + frame % period
+                yield xy ^ ((xy & 4) >> 2)
+
+        for fresh in (1, 2, 4):
+            self.assertEqual(sorted(b for f in range(16 // fresh) for b in bins(fresh, f)), list(range(16)))
+            for validation in (1, 2, 4):
+                for frame in range(16):
+                    # Native validation can limit adjacent reservoirs. No two lanes may write one bin.
+                    writes = list(bins(validation, frame))
+                    bit = 16 // fresh
+                    while bit < 16 // validation:
+                        writes.extend(b ^ bit for b in bins(validation, frame))
+                        bit *= 2
+                    self.assertEqual(len(writes), len(set(writes)))
+                    self.assertTrue(all(0 <= b < 16 for b in writes))
+
     def test_amd_each_tile_visits_all_halton_phases(self):
         shader = (SRC/'AmdGI12Probe.cs.slang').read_text()
         self.assertIn('gAmdUpdateStride == 1u ? g_FrameIndex : g_FrameIndex / gAmdUpdateStride + did * 73u', shader)

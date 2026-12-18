@@ -24,6 +24,8 @@ cbuffer KajiyaCB
     float gKjMinCell;
     float gKjFirstRadius;
     uint gKjUpdateStride;
+    uint gKjFreshSamples;
+    uint gKjValidationSamples;
     int4 gKjOrigin[12];
     int4 gKjScroll[12];
 }
@@ -66,9 +68,10 @@ float3 kjNormal(float4 p)
     // Official unpack_vertex intentionally does not renormalize the packed normal.
     return float3(q & 2047u, (q >> 11u) & 1023u, q >> 21u) * float3(2.f/2047.f,2.f/1023.f,2.f/2047.f) - 1.f;
 }
-uint kjSample(uint entry, uint sample, uint frame)
+uint kjSample(uint entry, uint sample, uint frame, uint samplesPerFrame)
 {
-    uint xy = sample * 4u + frame % 4u;
+    uint period = 16u / samplesPerFrame;
+    uint xy = sample * period + frame % period;
     xy ^= (xy & 4u) >> 2u;
     return xy + ((frame << 16u) ^ entry) * 16u;
 }

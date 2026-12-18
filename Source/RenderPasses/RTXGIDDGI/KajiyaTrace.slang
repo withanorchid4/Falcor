@@ -90,10 +90,11 @@ void kajiyaAccessibility()
 [shader("raygeneration")]
 void kajiyaValidate()
 {
-    uint d=DispatchRaysIndex().x;if(d>=gKjMeta.Load(0u)*4u)return;
-    uint e=gKjActive[d/4u];
+    uint count=gKjValidationSamples;
+    uint d=DispatchRaysIndex().x;if(d>=gKjMeta.Load(0u)*count)return;
+    uint e=gKjActive[d/count];
     if(!kjUpdateSelected(e))return;
-    uint samplePayload=kjSample(e,d%4u,gKjFrame/gKjUpdateStride),i=e*64u+samplePayload%16u;
+    uint samplePayload=kjSample(e,d%count,gKjFrame/gKjUpdateStride,count),i=e*64u+samplePayload%16u;
     KjReservoir r=kjReservoir(gKjAux[i]);
     if(r.M>0.f)
     {
@@ -103,8 +104,20 @@ void kajiyaValidate()
         // 0/0 means no change for black/black; preserve finite native limiting behavior.
         float3 dist=abs(a-old.rgb)/max(a+old.rgb,1e-20f);
         float invalidity=smoothstep(.1f,.5f,max(dist.r,max(dist.g,dist.b)));
-        r.M=max(0.f,min(r.M,exp2(log2(30.f)*(1.f-invalidity))));
+        float limit=exp2(log2(30.f)*(1.f-invalidity));
+        r.M=max(0.f,min(r.M,limit));
         kjStoreReservoir(i,r);gKjAux[i+16u]=float4(a,old.w);
+        // Native ircache_validate: propagate invalidity to unvalidated directions.
+        if(count<gKjFreshSamples && invalidity>0.f)
+        {
+            for(uint bit=16u/gKjFreshSamples;bit<16u/count;bit*=2u)
+            {
+                uint neighbor=i^bit;
+                KjReservoir other=kjReservoir(gKjAux[neighbor]);
+                other.M=max(0.f,min(other.M,limit));
+                kjStoreReservoir(neighbor,other);
+            }
+        }
 #if KAJIYA_DIAGNOSTICS
         InterlockedAdd(gKjStats[6],1u);
 #endif
@@ -113,10 +126,11 @@ void kajiyaValidate()
 [shader("raygeneration")]
 void kajiyaTraceFresh()
 {
-    uint d=DispatchRaysIndex().x;if(d>=gKjMeta.Load(0u)*4u)return;
-    uint e=gKjActive[d/4u];
+    uint count=gKjFreshSamples;
+    uint d=DispatchRaysIndex().x;if(d>=gKjMeta.Load(0u)*count)return;
+    uint e=gKjActive[d/count];
     if(!kjUpdateSelected(e))return;
-    uint samplePayload=kjSample(e,d%4u,gKjFrame/gKjUpdateStride),i=e*64u+samplePayload%16u;
+    uint samplePayload=kjSample(e,d%count,gKjFrame/gKjUpdateStride,count),i=e*64u+samplePayload%16u;
     float4 entry=gKjSpatial[e];
     float3 fresh=kjTrace(entry,samplePayload,gKjLife[e])*kjLimiter(entry,samplePayload);
     float freshLum=kjLuminance(fresh),sumWeight=freshLum,selectedLum=freshLum;

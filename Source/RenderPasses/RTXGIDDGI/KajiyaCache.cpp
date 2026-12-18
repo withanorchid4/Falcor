@@ -17,6 +17,8 @@ void RTXGIDDGI::bindKajiya(const ShaderVar& root)
     cb["gKjMinCell"]=mOptions.commonScaleEnabled ? mOptions.commonMinCell : .02f;
     cb["gKjFirstRadius"]=mOptions.commonFirstRadius;
     cb["gKjUpdateStride"]=mOptions.kajiyaUpdateStride;
+    cb["gKjFreshSamples"]=mOptions.kajiyaSamplesPerFrame;
+    cb["gKjValidationSamples"]=mOptions.kajiyaValidationSamplesPerFrame;
     for(uint32_t c=0;c<12;++c) { cb["gKjOrigin"][c]=int4(mKjOrigin[c],0);cb["gKjScroll"][c]=int4(mKjScroll[c],0); }
 }
 void RTXGIDDGI::prepareKajiya(RenderContext* context)
@@ -96,6 +98,9 @@ void RTXGIDDGI::updateKajiya(RenderContext* context,const RenderData& data)
     {
         bindRayProgram(ray,data);mpScene->raytrace(context,ray.program.get(),ray.vars,uint3(kEntries*samples,1,1));
     };
-    trace(mKjAccessibility,16);trace(mKjValidate,4);trace(mKjTrace,4);run(7,kEntries);
+    trace(mKjAccessibility,16);
+    trace(mKjValidate,mOptions.kajiyaValidationSamplesPerFrame);
+    trace(mKjTrace,mOptions.kajiyaSamplesPerFrame);
+    run(7,kEntries);
     ++mKjFrames;++mUpdatedFrames;
 }

@@ -120,6 +120,7 @@ private:
         bool commonScaleDiagnostics = false; // Key-request level histograms; getStats synchronizes. Off for timings.
         float commonMinCell = .128f, commonFirstRadius = 1.792f;
         uint32_t sharcUpdateDownsample = 5, kajiyaUpdateStride = 1, amdGI12UpdateStride = 1;
+        uint32_t kajiyaSamplesPerFrame = 4, kajiyaValidationSamplesPerFrame = 4;
         float sharcSceneScale = 20.f;
         uint32_t worldCacheDownsample = 8, worldCacheBounces = 3, worldCacheHistory = 16;
         float worldCacheDensity = 20.f, worldCacheMaxIntensity = 40.f;

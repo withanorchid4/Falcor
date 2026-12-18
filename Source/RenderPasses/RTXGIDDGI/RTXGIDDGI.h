@@ -30,6 +30,8 @@ public:
     RenderPassReflection reflect(const CompileData& data) override;
     void execute(RenderContext* context, const RenderData& data) override;
     void renderUI(Gui::Widgets& widgets) override;
+    void renderOverlayUI(RenderContext* context) override;
+    bool onMouseEvent(const MouseEvent& event) override;
     void setScene(RenderContext* context, const ref<Scene>& scene) override;
     void onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags) override;
     void reset() { mResetPending = true; mWorldCacheReset = true; mKjReset = true; mKajiyaRTDGI.reset = true; mLumenScreenProbe.reset = true; mComparisonDirectState.reset = true; }
@@ -102,6 +104,7 @@ private:
         bool update = true;
         bool enableGI = true;
         bool worldCache = false;
+        bool hashCacheDebugView = false;
         bool cacheIndirectOnly = false; // WC/SHaRC: shade local emission and direct light at the FG hit.
         float worldCacheNearHitCells = 0.f; // Full WC only: locally shade hits within N finest cells.
         bool amdGI12 = false; // Native AMD GI-1.2 updater and screen-probe interpolation.
@@ -289,6 +292,7 @@ private:
     void bindKajiya(const ShaderVar& root);
     RayProgram mKjAccessibility, mKjValidate, mKjTrace;
     ref<ComputePass> mpKjLifecycle[8];
+    ref<ComputePass> mpDenseCacheEvaluation;
     bool mKjDiagnosticsEnabled = false; // Last prepared variant; prevents stale counters on enable.
     ref<Buffer> mpKjMeta, mpKjGrid[2], mpKjCell, mpKjLife, mpKjPool, mpKjVotes, mpKjActive, mpKjReady;
     ref<Buffer> mpKjSpatial, mpKjProposal, mpKjSH, mpKjAux, mpKjStats, mpKjOccupancy, mpKjBlockSums;
@@ -304,6 +308,25 @@ private:
     void updateWorldCache(RenderContext* context, const RenderData& data);
     void bindWorldCache(const ShaderVar& root, uint32_t stage = 0); // 0 consumer,1 generate,2 trace,3 last,4 direct,5 backprop,6 update,7 grid
     void renderWorldCacheUI(Gui::Widgets& widgets);
+    void drawWorldCacheSurface(RenderContext* context, const RenderData& data);
+    ref<ComputePass> mpWorldCacheSurface;
+    void bindSurfaceCacheRead(RenderContext* context, const ShaderVar& root, const ref<Texture>& vbuffer);
+    void updateHashCacheDebug(RenderContext* context, const RenderData& data);
+    void renderHashCacheDebugUI(Gui::Widgets& widgets);
+    struct HashCacheDebug
+    {
+        ref<ComputePass> pass;
+        ref<Buffer> output, readback;
+        ref<Fence> fence;
+        uint64_t pending = 0;
+        // Signed cell + width, face normal + level, material multiplier + bin,
+        // position + validity, then up to eight RGB + hash slot rows.
+        float4 rows[12] = {};
+        uint2 pixel = {}, pendingPixel = {};
+        bool ready = false;
+    } mHashDebug;
+    float2 mHashCursor = float2(.5f);
+    bool mShowRawSharc = false;
     RayProgram mWorldCacheTrace;
     ref<ComputePass> mpWorldCacheLightGrid, mpWorldCacheGenerate, mpWorldCacheLast, mpWorldCacheDirect, mpWorldCacheResolve, mpWorldCacheBackprop;
     ref<Buffer> mpWCLightGridCount, mpWCLightGridIndices;

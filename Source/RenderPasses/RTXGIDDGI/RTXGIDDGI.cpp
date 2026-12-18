@@ -29,6 +29,7 @@ const ChannelList kInputs = {
     {"directLighting", "gDirectLighting", "External direct lighting including emission and background (RTXDI)", true},
 };
 const ChannelList kOutputs = {
+    {"surfaceCache", "gSurfaceCache", "Read-only WorldCache radiance at the visible primary surface (miss = black)", true, ResourceFormat::RGBA32Float},
     {"restirDebug", "gRestirDebug", "Temporal M, spatial M, integration sample count", true, ResourceFormat::RGBA32Float},
     {"color", "gOutputColor", "Direct light, emission, and dynamic DDGI", false, ResourceFormat::RGBA32Float},
     {"indirect", "gOutputIndirect", "Probe diffuse or total final-gather contribution", true, ResourceFormat::RGBA32Float},
@@ -92,6 +93,7 @@ Properties RTXGIDDGI::getProperties() const
 {
     Properties p;
     p["worldCache"] = mOptions.worldCache;
+    p["hashCacheDebugView"] = mOptions.hashCacheDebugView;
     p["cacheIndirectOnly"] = mOptions.cacheIndirectOnly;
     p["worldCacheNearHitCells"] = mOptions.worldCacheNearHitCells;
     p["sharc"] = mOptions.sharc;
@@ -243,6 +245,7 @@ void RTXGIDDGI::setProperties(const Properties& properties)
     for (const auto& [name, value] : properties)
     {
         if (name == "gatherLightingMode") continue; // Parsed after algorithm selection; independent of dictionary order.
+        if (name == "hashCacheDebugView") { next.hashCacheDebugView = value; continue; }
         if (name == "cacheIndirectOnly") { next.cacheIndirectOnly = value; continue; }
         if (name == "worldCacheNearHitCells") { next.worldCacheNearHitCells = value; continue; }
         if (name == "kajiyaSamplesPerFrame") { next.kajiyaSamplesPerFrame = value; continue; }
@@ -660,6 +663,9 @@ void RTXGIDDGI::setProperties(const Properties& properties)
     mRestirResetPending |= refreshLighting;
     if (next.kajiyaDiagnostics != mOptions.kajiyaDiagnostics) mKjDiagnosticsEnabled = false;
     mGatherPreferences = preferences;
+    if (next.hashCacheDebugView != mOptions.hashCacheDebugView || next.sharc != mOptions.sharc ||
+        next.sharcCompact != mOptions.sharcCompact || mWorldCacheReset || next.gatherLightingMode != mOptions.gatherLightingMode)
+        mHashDebug = {};
     mOptions = next;
     mOptionsChanged |= refreshLighting;
 }
@@ -684,6 +690,9 @@ void RTXGIDDGI::setScene(RenderContext* context, const ref<Scene>& scene)
     for (uint32_t i = 0; i < 32; ++i) { mpProbeCapturePrograms[i] = nullptr; mpProbeCaptureVariables[i] = nullptr; }
     mpProbeCaptureProgram = nullptr; mpProbeCaptureVars = nullptr; mpProbeCaptureCull = nullptr; mpProbeMeshBounds = nullptr; mpProbeCaptureCompare = nullptr; mpProbeCaptureReference = nullptr; mpProbeCaptureDifference = nullptr;
     mpScene = scene;
+    mpDenseCacheEvaluation = nullptr;
+    mpWorldCacheSurface = nullptr;
+    mHashDebug = {};
     mAmdGI12 = AmdGI12State{};
     mWorldCacheReset = true;
     mKjReset = true;
@@ -728,6 +737,8 @@ void RTXGIDDGI::onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags
     // Rebuild pipelines only when the scene's shader/geometry layout changes.
     if (is_set(flags, U::RecompileNeeded | U::GeometryChanged))
     {
+        mpDenseCacheEvaluation = nullptr;
+        mHashDebug = {};
         mRebuildPrograms = true;
         mAmdGI12.passes.clear(); mAmdGI12.reset = true;
         mKjReset = true;
@@ -1829,6 +1840,9 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
     else mKajiyaRTDGI.stageMask = 0;
     drawWrcCells(context, data.getTexture("color"));
     if (!fixedDepthGather()) drawProbeVisualization(context, data);
+    if (!fixedDepthGather()) drawWorldCacheSurface(context, data);
+    else if (auto surface = data.getTexture("surfaceCache")) context->clearTexture(surface.get());
+    if (mOptions.hashCacheDebugView) updateHashCacheDebug(context, data);
     mStatus = mOptions.update ? (wrcActive() ? "Updating probes via active WRC cells; final gather reads screen/WRC caches." : "Updating probes with original per-ray shading.") :
         "Probe updates frozen; camera and direct light remain live.";
     if (mOptions.rasterProbeUpdate && mOptions.update) mStatus = "Raster cubemap visibility; shared DDGI shading with ray-traced shadows.";
@@ -1876,6 +1890,21 @@ ref<Texture> RTXGIDDGI::getGatherDiagnosticTexture(const std::string& name) cons
 Properties RTXGIDDGI::getStats() const
 {
     Properties stats = getProbeCaptureStats();
+    if (mOptions.hashCacheDebugView && mHashDebug.ready)
+    {
+        const auto& rows = mHashDebug.rows;
+        stats["hashDebugPixel"] = mHashDebug.pixel;
+        stats["hashDebugValid"] = rows[3].w > 0.f;
+        if (rows[3].w > 0.f)
+        {
+            stats["hashDebugCell"] = rows[0];
+            stats["hashDebugNormalLevel"] = rows[1];
+            stats["hashDebugMaterialBin"] = rows[2];
+            stats["hashDebugPosition"] = float3(rows[3].xyz());
+            for (uint32_t i = 0; i < (mOptions.sharc ? 8u : 6u); ++i)
+                stats[fmt::format("hashDebugBin{}", i)] = rows[4 + i];
+        }
+    }
     stats["cacheResourceStats"] = getCacheResourceStats();
     stats["lumenScreenProbeGather"] = mOptions.lumenScreenProbeGather;
     stats["comparisonLighting"] = fixedDepthGather();

@@ -229,6 +229,8 @@ void RTXGIDDGI::renderWorldCacheUI(Gui::Widgets& widgets)
     widgets.text(mOptions.sharc?"SHaRC | NVIDIA SDK 1.8.3":"WorldCache | UE diffuse port f914da43");
     widgets.text("Independent surface radiance cache; no DDGI probes.");
     widgets.text("Cache updates: "+std::to_string(mWorldCacheFrames));
+    if (!mOptions.sharc && !mOptions.kajiya && !mOptions.amdGI12)
+        widgets.text("surfaceCache output: primary-surface cache radiance, black = miss/zero.");
     auto o=mOptions; Properties p;
     if(widgets.checkbox("Update cache",o.update)) p["updateEnabled"]=o.update;
     if(widgets.button("Reset cache")) reset();
@@ -243,6 +245,7 @@ void RTXGIDDGI::renderWorldCacheUI(Gui::Widgets& widgets)
             widgets.tooltip("Shade short FG segments locally. Distance is measured in finest cell widths. Zero reuses full radiance at all distances.");
         }
     }
+    renderHashCacheDebugUI(widgets);
     if(o.sharc)
     {
         if(widgets.var("Cell density",o.sharcSceneScale,1.f,63.f)) p["sharcSceneScale"]=o.sharcSceneScale;
@@ -269,4 +272,67 @@ void RTXGIDDGI::renderWorldCacheUI(Gui::Widgets& widgets)
         }
     }
     if(!p.empty()) setProperties(p);
+}
+
+void RTXGIDDGI::drawWorldCacheSurface(RenderContext* context, const RenderData& data)
+{
+    auto output = data.getTexture("surfaceCache");
+    if (!output) return;
+    if (!mOptions.worldCache || mOptions.sharc || mOptions.kajiya || mOptions.amdGI12 || !mpWCKeys || !mpWCLighting)
+    {
+        context->clearUAV(output->getUAV().get(), float4(1.f, 0.f, 1.f, 1.f));
+        return;
+    }
+    FALCOR_PROFILE(context, "WorldCacheSurfaceView");
+    if (!mpWorldCacheSurface)
+    {
+        ProgramDesc desc;
+        desc.addShaderModules(mpScene->getShaderModules());
+        desc.addShaderLibrary("RenderPasses/RTXGIDDGI/WorldCacheDenseEvaluate.cs.slang").csEntry("surfaceMain");
+        desc.addTypeConformances(mpScene->getTypeConformances());
+        auto defines = mpScene->getSceneDefines();
+        defines.add("DENSE_CACHE", "0");
+        defines.add("USE_ANALYTIC_LIGHTS", "0");
+        mpWorldCacheSurface = ComputePass::create(mpDevice, desc, defines, true);
+    }
+    auto root = mpWorldCacheSurface->getRootVar();
+    bindSurfaceCacheRead(context, root, data.getTexture("vbuffer"));
+    root["gOutput"] = output;
+    mpWorldCacheSurface->execute(context, uint3(output->getWidth(), output->getHeight(), 1));
+}
+
+void RTXGIDDGI::bindSurfaceCacheRead(RenderContext* context, const ShaderVar& root, const ref<Texture>& vbuffer)
+{
+    mpScene->bindShaderDataForRaytracing(context, root["gScene"], 0);
+    root["gSurfaceVBuffer"] = vbuffer;
+    auto cb = root["EvaluateCB"];
+    cb["gDim"] = uint2(vbuffer->getWidth(), vbuffer->getHeight());
+    if (mOptions.sharc)
+    {
+        root["gSharcHashRead"] = mpSharcHash;
+        root["gSharcResolvedRead"] = mpSharcResolved;
+        cb["gSize"] = uint32_t(mpSharcHash->getElementCount());
+        cb["gCamera"] = mpScene->getCamera()->getPosition();
+        cb["gSharcScale"] = mOptions.commonScaleEnabled ? mOptions.commonFirstRadius / (2.f * mOptions.commonMinCell) : mOptions.sharcSceneScale;
+        cb["gSharcLevelBias"] = mOptions.commonScaleEnabled ? 2.f - std::log2(mOptions.commonFirstRadius) : 1.f - std::log2(.025f * mOptions.sharcSceneScale);
+        return;
+    }
+    root["gKeys"] = mpWCKeys;
+    root["gLighting"] = mpWCLighting;
+    const float cell = mOptions.commonScaleEnabled ? mOptions.commonMinCell : 2.f * mOptions.worldCacheFirstRadius / float(mOptions.worldCacheResolution);
+    const float first = mOptions.commonScaleEnabled ? mOptions.commonFirstRadius : mOptions.worldCacheFirstRadius;
+    float3 camera = mpScene->getCamera()->getPosition(), snapped;
+    int3 coord;
+    for (uint32_t axis = 0; axis < 3; ++axis)
+    {
+        double c = std::floor(double(camera[axis]) / double(cell));
+        coord[axis] = int32_t(uint32_t(int64_t(c)));
+        snapped[axis] = float(c * double(cell));
+    }
+    cb["gCamera"] = mWCCacheOrigin;
+    cb["gDistanceScaleSq"] = 4.f / (first * first);
+    cb["gSnappedCamera"] = snapped;
+    cb["gMinCell"] = cell;
+    cb["gSnappedCell"] = coord;
+    cb["gSize"] = kEntries;
 }

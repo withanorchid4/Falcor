@@ -50,25 +50,35 @@ uint denseHash(uint key)
     return h^(h>>16);
 }
 #if DENSE_CACHE == 0
-bool denseLookup(float3 p,float3 n,float3 albedo,out float3 value)
+int4 denseCell(float3 p, out float width)
 {
     float3 biased=p+.0001f;
     float3 relative=biased-gCamera;
     uint level=uint(clamp(.5f*log2(max(dot(relative,relative)*gDistanceScaleSq,1e-30f)),0.f,23.f));
-    uint3 finest=uint3(gSnappedCell)+uint3(int3(floor((biased-gSnappedCamera)/gMinCell)));
+    int3 finest=gSnappedCell+int3(floor((biased-gSnappedCamera)/gMinCell));
+    width=gMinCell*exp2(float(level));
+    // Keep the unwrapped signed cell for display. Only the low 8 bits enter the key.
+    return int4(finest>>int(level),int(level));
+}
+uint denseNormalBin(float3 n)
+{
     float3 a=abs(n);
     uint axis=a.x>=a.y && a.x>=a.z?0u:(a.y>=a.z?1u:2u);
-    uint face=axis*2u+(n[axis]<0.f?2u:1u);
-    uint3 cell=finest>>level;
+    return axis*2u+(n[axis]<0.f?1u:0u);
+}
+int denseReadSlot(int4 address,uint bin,out float3 value)
+{
+    uint3 cell=uint3(address.xyz);
+    uint level=uint(address.w), face=bin+1u;
     uint key=(cell.x&255u)|((cell.y&255u)<<8)|((cell.z&255u)<<16)|(level<<24)|(face<<29);
     uint index=denseHash(key)>>12;
     value=0.f;
     for(uint i=0u;i<4u;++i)
     {
         uint slot=(index+i)&(gSize-1u);
-        if(gKeys[slot]==key) { value=gLighting[slot].rgb*16.f; return true; }
+        if(gKeys[slot]==key) { value=gLighting[slot].rgb*16.f; return int(slot); }
     }
-    return false;
+    return -1;
 }
 #elif DENSE_CACHE == 1
 // Read-only mirror of pinned SDK HashGridComputeSpatialHash/Find and
@@ -79,22 +89,30 @@ uint denseJenkins(uint a)
     a=(a+0x165667b1u)+(a<<5); a=(a+0xd3a2646cu)^(a<<9);
     a=(a+0xfd7046c5u)+(a<<3); return (a^0xb55a4f09u)^(a>>16);
 }
-bool denseLookup(float3 p,float3 n,float3 albedo,out float3 value)
+#if DENSE_SHARC_COMPACT
+static const uint bits=8u, levelBits=5u;
+#else
+static const uint bits=17u, levelBits=9u;
+#endif
+int4 denseCell(float3 p, out float width)
 {
-    value=0.f;
     p+=1e-4f;
     float3 offset=gCamera-p;
-#if DENSE_SHARC_COMPACT
-    const uint bits=8u, levelBits=5u;
-#else
-    const uint bits=17u, levelBits=9u;
-#endif
     uint level=uint(clamp(.5f*log2(max(dot(offset,offset),1e-10f))+gSharcLevelBias,1.f,float((1u<<levelBits)-1u)));
-    float voxel=exp2(float(level)-gSharcLevelBias)*rcp(gSharcScale);
-    uint3 position=uint3(int3(floor(p*rcp(voxel))));
+    width=exp2(float(level)-gSharcLevelBias)*rcp(gSharcScale);
+    return int4(int3(floor(p*rcp(width))),int(level));
+}
+uint denseNormalBin(float3 n)
+{
+    return (n.x+1e-3f>=0.f?0u:1u)+(n.y+1e-3f>=0.f?0u:2u)+(n.z+1e-3f>=0.f?0u:4u);
+}
+int denseReadSlot(int4 address,uint normalBits,out float3 value)
+{
+    value=0.f;
+    uint3 position=uint3(address.xyz);
+    uint level=uint(address.w);
     DenseSharcKey mask=DenseSharcKey((1u<<bits)-1u);
     DenseSharcKey key=(DenseSharcKey(position.x)&mask)|((DenseSharcKey(position.y)&mask)<<bits)|((DenseSharcKey(position.z)&mask)<<(bits*2u))|(DenseSharcKey(level)<<(bits*3u));
-    uint normalBits=(n.x+1e-3f>=0.f?0u:1u)+(n.y+1e-3f>=0.f?0u:2u)+(n.z+1e-3f>=0.f?0u:4u);
     key|=DenseSharcKey(normalBits)<<(bits*3u+levelBits);
     uint hash=denseJenkins(uint(key));
 #if !DENSE_SHARC_COMPACT
@@ -106,12 +124,13 @@ bool denseLookup(float3 p,float3 n,float3 albedo,out float3 value)
         if(gSharcHashRead[base+i]!=key) continue;
         uint4 raw=gSharcResolvedRead[base+i];
         float count=f16tof32(raw.y>>16);
-        if(!(count>0.f)) return false;
-        value=float3(f16tof32(raw.x&65535u),f16tof32(raw.x>>16),f16tof32(raw.y&65535u))*(max(albedo,.05f)+.02f/21.f);
-        return true;
+        if(!(count>0.f)) return -1;
+        value=float3(f16tof32(raw.x&65535u),f16tof32(raw.x>>16),f16tof32(raw.y&65535u));
+        return int(base+i);
     }
-    return false;
+    return -1;
 }
+float3 sharcMaterialFactor(float3 albedo) { return max(albedo,.05f)+.02f/21.f; }
 #elif DENSE_CACHE == 2
 float denseKjSH(float4 sh,float3 n)
 {
@@ -143,6 +162,17 @@ bool denseLookup(float3 p,float3 n,float3 albedo,out float3 value)
     return true;
 }
 #endif
+#if DENSE_CACHE == 0 || DENSE_CACHE == 1
+bool denseLookup(float3 p,float3 n,float3 albedo,out float3 value)
+{
+    float width;
+    int slot=denseReadSlot(denseCell(p,width),denseNormalBin(n),value);
+#if DENSE_CACHE == 1
+    value*=sharcMaterialFactor(albedo);
+#endif
+    return slot>=0;
+}
+#endif
 float2 denseSample(uint i)
 {
     // Midpoint Hammersley cosine measure; Cranley-Patterson shift depends ONLY on sequence.
@@ -160,6 +190,91 @@ ShadingData denseSurface(HitInfo hit,float3 incident)
     TriangleHit triangle=hit.getTriangleHit();
     return gScene.materials.prepareShadingData(gScene.getVertexData(triangle),gScene.getMaterialID(triangle.instanceID),-incident);
 }
+
+#if DENSE_CACHE == 0 || DENSE_CACHE == 1
+Texture2D<PackedHitInfo> gSurfaceVBuffer;
+cbuffer HashDebugCB { uint2 gDebugPixel; };
+RWStructuredBuffer<float4> gDebugRows;
+
+// Single primary hit, exact LOD only. No training, fallback or diagnostic atomics.
+[numthreads(1,1,1)]
+void hashCacheDebug()
+{
+    gDebugRows[3] = float4(0.f);
+    HitInfo hit = HitInfo(gSurfaceVBuffer[gDebugPixel]);
+    if (!hit.isValid()) return;
+    float3 direction = gScene.camera.computeRayPinhole(gDebugPixel, gDim, false).dir;
+    ShadingData sd = denseSurface(hit, direction);
+    if (!sd.frontFacing && !sd.mtl.isDoubleSided()) return;
+    float3 normal = sd.getOrientedFaceNormal();
+    float width;
+    int4 address = denseCell(sd.posW, width);
+    float3 factor = float3(1.f);
+#if DENSE_CACHE == 1
+    let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
+    factor = sharcMaterialFactor(material.getProperties(sd).diffuseReflectionAlbedo);
+#endif
+    gDebugRows[0] = float4(float3(address.xyz), width);
+    gDebugRows[1] = float4(normal, float(address.w));
+    gDebugRows[2] = float4(factor, float(denseNormalBin(normal)));
+    gDebugRows[3] = float4(sd.posW, 1.f);
+    for (uint bin = 0; bin < (DENSE_CACHE == 0 ? 6u : 8u); ++bin)
+    {
+        float3 rgb;
+        int slot = denseReadSlot(address, bin, rgb);
+        gDebugRows[4 + bin] = float4(rgb, float(slot));
+    }
+}
+#endif
+
+#if DENSE_CACHE == 0
+bool surfaceLookupWithCoarseFallback(float3 p, float3 n, out float3 value)
+{
+    // Debug only. Native FG and dense evaluation keep their exact-level policy.
+    if (denseLookup(p, n, float3(0.f), value)) return true;
+    float3 biased = p + .0001f;
+    float3 relative = biased - gCamera;
+    uint level = uint(clamp(.5f * log2(max(dot(relative, relative) * gDistanceScaleSq, 1e-30f)), 0.f, 23.f));
+    uint3 finest = uint3(gSnappedCell) + uint3(int3(floor((biased - gSnappedCamera) / gMinCell)));
+    float3 a = abs(n);
+    uint axis = a.x >= a.y && a.x >= a.z ? 0u : (a.y >= a.z ? 1u : 2u);
+    uint face = axis * 2u + (n[axis] < 0.f ? 2u : 1u);
+    for (uint coarseLevel = level + 1u; coarseLevel <= min(level + 2u, 23u); ++coarseLevel)
+    {
+        uint3 cell = finest >> coarseLevel;
+        uint key = (cell.x & 255u) | ((cell.y & 255u) << 8) | ((cell.z & 255u) << 16) | (coarseLevel << 24) | (face << 29);
+        uint index = denseHash(key) >> 12;
+        for (uint i = 0u; i < 4u; ++i)
+        {
+            uint slot = (index + i) & (gSize - 1u);
+            if (gKeys[slot] == key)
+            {
+                // Key existence is native validity; valid black does not fall back.
+                value = gLighting[slot].rgb * 16.f;
+                return true;
+            }
+        }
+    }
+    value = 0.f;
+    return false;
+}
+[numthreads(8,8,1)]
+void surfaceMain(uint3 dispatch : SV_DispatchThreadID)
+{
+    uint2 pixel = dispatch.xy;
+    if (any(pixel >= gDim)) return;
+    float3 value = 0.f;
+    HitInfo hit = HitInfo(gSurfaceVBuffer[pixel]);
+    if (hit.isValid())
+    {
+        float3 direction = gScene.camera.computeRayPinhole(pixel, gDim, false).dir;
+        ShadingData sd = denseSurface(hit, direction);
+        if (sd.frontFacing || sd.mtl.isDoubleSided())
+            surfaceLookupWithCoarseFallback(sd.posW, sd.getOrientedFaceNormal(), value);
+    }
+    gOutput[pixel] = float4(value, 1.f);
+}
+#endif
 bool denseValid(ShadingData sd)
 {
     return all(isfinite(sd.posW)) && all(isfinite(sd.faceN)) && dot(sd.faceN,sd.faceN)>1e-12f && (sd.frontFacing || sd.mtl.isDoubleSided());

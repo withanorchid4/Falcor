@@ -43,6 +43,13 @@ class DenseWorldCache(unittest.TestCase):
         cpp = (SRC/'WorldCacheDenseEvaluate.cpp').read_text()
         self.assertIn('StructuredBuffer<uint> gKeys;', shader)
         self.assertIn('Buffer<float4> gLighting;', shader)
+        # The separate mouse-hover entry point shares the lookup helpers. Only
+        # that entry may write diagnostic rows, never the dense measurement.
+        debug = 'RWStructuredBuffer<float4> gDebugRows;'
+        self.assertEqual(shader.count(debug), 1)
+        shader = shader.replace(debug, '')
+        before, body = shader.split('void hashCacheDebug()', 1)
+        self.assertNotIn('gDebugRows', before + body.split('\n}', 1)[1])
         for forbidden in ('Interlocked', 'gWCStats', 'commonScaleRecord', 'wcSlot(',
                           'RWBuffer', 'RWStructuredBuffer', 'LumenWorldCache'):
             self.assertNotIn(forbidden, shader)

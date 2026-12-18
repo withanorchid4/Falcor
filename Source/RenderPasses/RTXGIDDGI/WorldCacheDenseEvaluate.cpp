@@ -24,17 +24,20 @@ ref<Texture> RTXGIDDGI::evaluateCache(uint32_t samples, uint32_t width, uint32_t
                 "Dense WorldCache exact analytic fallback supports only point and directional lights.");
     FALCOR_CHECK(samples > 0 && samples <= 65536 && width > 0 && height > 0 && width <= 16384 && height <= 16384, "Invalid dense evaluation dimensions or sample count.");
     // No execute(), prepareWorldCache(), updateWorldCache(), reset, temporal history or training allocations here.
-    // Local pass/output lifetime also avoids stale scene specialization on scene replacement.
-    ProgramDesc desc;
-    desc.addShaderModules(mpScene->getShaderModules());
-    desc.addShaderLibrary("RenderPasses/RTXGIDDGI/WorldCacheDenseEvaluate.cs.slang").csEntry("main");
-    desc.addTypeConformances(mpScene->getTypeConformances());
+    // Reuse the program across per-frame measurements. Scene changes invalidate it.
     auto defines = mpScene->getSceneDefines();
     defines.add("USE_ANALYTIC_LIGHTS", mpScene->useAnalyticLights() ? "1" : "0");
     defines.add("DENSE_CACHE", std::to_string(backend));
     defines.add("DENSE_SHARC_COMPACT", mOptions.sharcCompact ? "1" : "0");
-    logInfo("WorldCacheDenseEvaluate: create scene compute program and vars");
-    auto pass = ComputePass::create(mpDevice, desc, defines, true);
+    if (!mpDenseCacheEvaluation || mpDenseCacheEvaluation->getProgram()->getDefines() != defines)
+    {
+        ProgramDesc desc;
+        desc.addShaderModules(mpScene->getShaderModules());
+        desc.addShaderLibrary("RenderPasses/RTXGIDDGI/WorldCacheDenseEvaluate.cs.slang").csEntry("main");
+        desc.addTypeConformances(mpScene->getTypeConformances());
+        mpDenseCacheEvaluation = ComputePass::create(mpDevice, desc, defines, true);
+    }
+    auto pass = mpDenseCacheEvaluation;
     logInfo("WorldCacheDenseEvaluate: bind scene and read-only cache");
     auto context = mpDevice->getRenderContext();
     auto root = pass->getRootVar();
@@ -76,6 +79,7 @@ ref<Texture> RTXGIDDGI::evaluateCache(uint32_t samples, uint32_t width, uint32_t
     cb["gTraceDistance"] = mOptions.worldCacheTraceDistance;
     logInfo("WorldCacheDenseEvaluate: dispatch {}x{} samples={} sequence={}", width, height, samples, sequence);
     pass->execute(context, uint3(width, height, 1));
+    pass->setVars(nullptr); // Release bound cache and output resources between measurements.
     context->uavBarrier(output.get());
     if (!outputPath.empty())
     {

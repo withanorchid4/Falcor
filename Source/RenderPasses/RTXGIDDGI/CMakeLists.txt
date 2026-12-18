@@ -31,6 +31,7 @@ target_sources(RTXGIDDGI PRIVATE
     CacheQueryReplay.cpp
     CacheQueryReplay.cs.slang
     WorldCacheDenseEvaluate.cpp
+    HashCacheDebug.cpp
     WorldCacheDenseEvaluate.cs.slang
     LumenWorldCache.cpp
     LumenWorldCache.slang

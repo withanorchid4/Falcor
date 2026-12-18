@@ -103,6 +103,12 @@ void amdGI12Count(uint slot)
 #ifndef LUMEN_WORLD_CACHE
 #define LUMEN_WORLD_CACHE 0
 #endif
+#ifndef WC_SPLIT_VIEW
+#define WC_SPLIT_VIEW 0
+#endif
+#ifndef WC_COMPUTE_STAGE
+#define WC_COMPUTE_STAGE 0
+#endif
 // The WRC compute library includes this file without the camera-pass defines.
 #ifndef RESTIR_GATHER
 #define RESTIR_GATHER 0
@@ -345,6 +351,44 @@ float3 primaryRayDirection(uint2 pixel)
     return gScene.camera.computeRayPinhole(pixel, gFrameDim).dir;
 #endif
 }
+
+#if LUMEN_WORLD_CACHE && WC_SPLIT_VIEW
+// A reuses the middle crop of the scene VBuffer. B is a Y-up pinhole camera
+// with the same pixel pitch. Cache training and FG must see identical primary rays.
+HitInfo wcSplitPrimary(uint2 pixel, out float3 origin, out float3 direction)
+{
+    uint split = gFrameDim.x / 2u;
+    if (pixel.x < split)
+    {
+        uint2 source = pixel + uint2((gFrameDim.x - split) / 2u, 0u);
+        origin = gScene.camera.getPosition();
+        direction = primaryRayDirection(source);
+        return HitInfo(gVBuffer[source]);
+    }
+    let camera = gScene.camera.data;
+    float3 up = abs(gWCForwardB.y) < .999f ? float3(0,1,0) : float3(0,0,1);
+    float3 right = normalize(cross(gWCForwardB, up));
+    float2 ndc = float2(2.f,-2.f) * ((float2(pixel)+.5f) / float2(gFrameDim)) + float2(-1,1);
+    ndc.x -= float(split) / float(gFrameDim.x);
+    origin = gWCViewB;
+    direction = normalize(gWCForwardB * length(camera.cameraW) + right * (ndc.x * length(camera.cameraU))
+        + cross(right, gWCForwardB) * (ndc.y * length(camera.cameraV)));
+    float invCos = rcp(dot(direction,gWCForwardB));
+#if WC_COMPUTE_STAGE
+    SceneRayQuery<0> query;
+    float hitT;
+    return query.traceRay(Ray(origin,direction,camera.nearZ*invCos,camera.farZ*invCos),hitT);
+#else
+    RayDesc ray;
+    ray.Origin = origin; ray.Direction = direction;
+    ray.TMin = camera.nearZ*invCos; ray.TMax = camera.farZ*invCos;
+    ProbeRayPayload payload = {};
+    TraceRay(gScene.rtAccel,RAY_FLAG_NONE,0xff,0,rayTypeCount,0,ray,payload);
+    if (payload.hitT < 0.f) return HitInfo();
+    return HitInfo(payload.hit);
+#endif
+}
+#endif
 
 bool traceShadow(float3 origin, float3 direction, float distance, uint rayCategory = 3u)
 {
@@ -764,9 +808,14 @@ void shadePixel(uint2 pixel, bool gatherOnly)
 #if !FG_FIXED_DEPTH && !LUMEN_WORLD_CACHE && !SHARC_CACHE && !KAJIYA_CACHE && !AMD_GI12_CACHE
     volume = UnpackDDGIVolumeDescGPU(DDGIVolumes[0]);
 #endif
+#if LUMEN_WORLD_CACHE && WC_SPLIT_VIEW
+    float3 origin, direction;
+    HitInfo hit = wcSplitPrimary(pixel, origin, direction);
+#else
     float3 direction = primaryRayDirection(pixel);
     float3 origin = gScene.camera.getPosition();
     HitInfo hit = HitInfo(gVBuffer[pixel]);
+#endif
     float3 color = float3(0.f);
     float3 indirect = float3(0.f);
     float3 gatheredDiffuse = float3(0.f), gatheredSpecular = float3(0.f);

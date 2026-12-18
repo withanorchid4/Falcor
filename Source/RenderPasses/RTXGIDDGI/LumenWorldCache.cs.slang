@@ -2,6 +2,7 @@
 #ifndef CACHE_INDIRECT_ONLY
 #define CACHE_INDIRECT_ONLY 0
 #endif
+#if !WC_SPLIT_VIEW
 int3 wcCellOffset(uint key, uint3 origin)
 {
     int3 offset = int3((wcCell(key) - origin) & 255u);
@@ -9,13 +10,18 @@ int3 wcCellOffset(uint key, uint3 origin)
                 offset.y >= 128 ? offset.y - 256 : offset.y,
                 offset.z >= 128 ? offset.z - 256 : offset.z);
 }
-uint wcParent(uint key)
+#endif
+uint wcParent(WCKey key)
 {
     uint level = wcLevel(key);
     if (level >= 23u) return WC_INVALID;
+#if WC_SPLIT_VIEW
+    return wcSlot(wcPackKey(wcCell(key) >> 1, level + 1u, uint(key >> 59)), false);
+#else
     uint3 origin = uint3(gWCSnappedCell) >> level;
     uint3 cell = origin + uint3(wcCellOffset(key, origin));
     return wcSlot(wcPackKey(cell >> 1u, level + 1u, key >> 29u), false);
+#endif
 }
 uint2 wcPCG2D16(uint2 p)
 {
@@ -37,14 +43,22 @@ void resolve(uint3 id : SV_DispatchThreadID)
 {
     uint slot = id.x;
     if (slot >= gWCSize) return;
-    uint key = gWCKeys[slot];
+    WCKey key = gWCKeys[slot];
     if (key == 0u) return;
     uint state = gWCState[slot];
     uint unused = state & 255u;
     uint history = (state >> 8u) & 255u;
     uint4 sum = gWCAccumulation[slot];
+#if WC_SPLIT_VIEW
+    float width = gWCMinCell * float(1u << wcLevel(key));
+    int3 cell = wcCell(key);
+    bool inA = all(abs(cell - int3(floor(gWCCamera / width))) <= int(gWCMaxCellOffset));
+    bool inB = all(abs(cell - int3(floor(gWCCameraB / width))) <= int(gWCMaxCellOffset));
+    bool outOfRange = !inA && !inB;
+#else
     uint3 origin = uint3(gWCSnappedCell) >> wcLevel(key);
     bool outOfRange = any(abs(wcCellOffset(key, origin)) > int(gWCMaxCellOffset));
+#endif
     if (sum.w > 0u && !outOfRange)
     {
         float3 lighting = float3(sum.xyz) / (float(sum.w) * 1000.f * gWCViewPreExposure);
@@ -82,6 +96,15 @@ void resolve(uint3 id : SV_DispatchThreadID)
     else
     {
         gWCState[slot] = unused | (history << 8u);
+#if WC_SPLIT_VIEW
+        if (wcLevel(key) == 0u && history > 0u)
+        {
+            if (inA) InterlockedAdd(gWCStats[0], 1u);
+            if (inB) InterlockedAdd(gWCStats[1], 1u);
+            if (inA && inB) InterlockedAdd(gWCStats[2], 1u);
+            if (history > 1u) InterlockedAdd(gWCStats[3], 1u);
+        }
+#endif
 #if WC_DEBUG_STATS
         InterlockedAdd(gWCStats[3], 1u);
 #endif

@@ -2,6 +2,9 @@
 // Keep official packed keys, fixed-point accumulation and in-place history update.
 #ifndef FALCOR_WORLD_CACHE
 #define FALCOR_WORLD_CACHE
+#ifndef WC_SPLIT_VIEW
+#define WC_SPLIT_VIEW 0
+#endif
 #ifndef WC_NEAR_HIT
 #define WC_NEAR_HIT 0
 #endif
@@ -31,6 +34,11 @@ cbuffer WorldCacheCB
     float gWCViewPreExposure;
     float gWCCachePreExposure;
     float gWCTraceDistance;
+#if WC_SPLIT_VIEW
+    float3 gWCCameraB; // Frozen cache anchor, independent of the live secondary eye.
+    float3 gWCViewB;
+    float3 gWCForwardB;
+#endif
 #if WC_NEAR_HIT
     float gWCNearHitDistance;
 #endif
@@ -39,7 +47,12 @@ cbuffer WorldCacheCB
 RWBuffer<float4> gWCIndirectLighting;
 RWStructuredBuffer<uint3> gWCIndirectSum;
 #endif
-RWStructuredBuffer<uint> gWCKeys;
+#if WC_SPLIT_VIEW
+typedef uint64_t WCKey;
+#else
+typedef uint WCKey;
+#endif
+RWStructuredBuffer<WCKey> gWCKeys;
 RWBuffer<uint> gWCState; // R16_UINT: low8 unused frames, high8 accumulated frames
 RWBuffer<float4> gWCLighting; // typed R11G11B10; fixed cache pre-exposure, no history in w
 RWStructuredBuffer<uint4> gWCAccumulation; // RGB fixed-point (scale 1000), sample count
@@ -56,27 +69,60 @@ uint wcHash(uint key)
     h = 3266489917u * (h ^ (h >> 13));
     return h ^ (h >> 16);
 }
+#if WC_SPLIT_VIEW
+// Two disjoint windows cannot safely unwrap the same 8-bit coordinates.
+// Use signed 18-bit cells and reject out-of-domain coordinates instead of wrapping.
+WCKey wcPackKey(int3 cell, uint level, uint face)
+{
+    if (any(cell < -131072) || any(cell > 131071)) return WCKey(0);
+    uint3 bits = uint3(cell) & 0x3ffffu;
+    return WCKey(bits.x) | (WCKey(bits.y) << 18) | (WCKey(bits.z) << 36)
+        | (WCKey(level) << 54) | (WCKey(face) << 59);
+}
+int3 wcCell(WCKey key)
+{
+    return int3(uint(key), uint(key >> 18), uint(key >> 36)) << 14 >> 14;
+}
+uint wcLevel(WCKey key) { return uint(key >> 54) & 31u; }
+#else
 uint wcPackKey(uint3 cell, uint level, uint face)
 {
     return (cell.x & 255u) | ((cell.y & 255u) << 8) | ((cell.z & 255u) << 16) | (level << 24) | (face << 29);
 }
 uint3 wcCell(uint key) { return uint3(key, key >> 8, key >> 16) & 255u; }
 uint wcLevel(uint key) { return (key >> 24) & 31u; }
-uint wcKey(float3 p, float3 n)
+#endif
+WCKey wcKey(float3 p, float3 n)
 {
     float3 biased = p + float3(.0001f);
     float3 relative = biased - gWCCamera;
-    uint level = uint(clamp(.5f * log2(max(dot(relative, relative) * gWCDistanceScaleSq, 1e-30f)), 0.f, 23.f));
+    float distanceSq = dot(relative, relative);
+#if WC_SPLIT_VIEW
+    float3 other = biased - gWCCameraB;
+    distanceSq = min(distanceSq, dot(other, other));
+#endif
+    uint level = uint(clamp(.5f * log2(max(distanceSq * gWCDistanceScaleSq, 1e-30f)), 0.f, 23.f));
     commonScaleRecord(level);
+#if !WC_SPLIT_VIEW
     uint3 finest = uint3(gWCSnappedCell) + uint3(int3(floor((biased - gWCSnappedCamera) / gWCMinCell)));
+#endif
     float3 a = abs(n);
     uint axis = a.x >= a.y && a.x >= a.z ? 0u : (a.y >= a.z ? 1u : 2u);
     uint face = axis * 2u + (n[axis] < 0.f ? 2u : 1u);
+#if WC_SPLIT_VIEW
+    return wcPackKey(int3(floor(biased / (gWCMinCell * float(1u << level)))), level, face);
+#else
     return wcPackKey(finest >> level, level, face);
+#endif
 }
-uint wcSlot(uint key, bool insert)
+uint wcSlot(WCKey key, bool insert)
 {
+#if WC_SPLIT_VIEW
+    if (!key) return WC_INVALID;
+    uint index = wcHash(uint(key) ^ wcHash(uint(key >> 32))) >> 12;
+#else
     uint index = wcHash(key) >> 12; // official high-bit mapping, 2^20 entries
+#endif
     for (uint i = 0; i < 4; ++i)
     {
         uint slot = (index + i) & (gWCSize - 1u);
@@ -87,8 +133,8 @@ uint wcSlot(uint key, bool insert)
         for (uint i = 0; i < 4; ++i)
         {
             uint slot = (index + i) & (gWCSize - 1u);
-            uint old;
-            InterlockedCompareExchange(gWCKeys[slot], 0u, key, old);
+            WCKey old;
+            InterlockedCompareExchange(gWCKeys[slot], WCKey(0), key, old);
             if (old == 0u || old == key) return slot;
         }
 #if WC_DEBUG_STATS

@@ -100,8 +100,8 @@ class CacheNativeComparisonContract(unittest.TestCase):
         # WC and SHaRC training now have an opt-in indirect-only branch.
         # Pin both branches; SHaRC resolve and the SDK remain unchanged.
         expected = {
-            'LumenWorldCacheTrace.slang': '5afb242ad234f2dbfad8597c2791ed85e8b2cfb75f914c0caf4f90c82618740e',
-            'LumenWorldCache.cs.slang': 'ae325d4f592a4feb2175413196e69dbefa7b2d15c84ffa3752a6e2b9f84b0419',
+            'LumenWorldCacheTrace.slang': '0c5bc23ffa69c75f157143734b8fd4b8911bcf0b528b21615e00598b47ad270a',
+            'LumenWorldCache.cs.slang': '719c5143afb07f47c37377e3b5dd710186db080a17d2ede9ba469a2302b2b9c9',
             # Host scale/budget bindings and parameter construction now have explicit
             # opt-in experiment controls, covered by test_common_cache_scale.py.
             # Keep native resolve and update transport byte-frozen below (not SDK edits).
@@ -113,7 +113,7 @@ class CacheNativeComparisonContract(unittest.TestCase):
                 if name == 'LumenWorldCache.cs.slang':
                     # Pin the experimental variant and verify the unchanged base transport separately.
                     self.assertEqual(hashlib.sha256(text.encode()).hexdigest(),
-                                     '9f08f98f55661ee6e201cbf54dedc63f0123e28e63db9cb1184eeb6ece3f4868')
+                                     '9d3ce782797eea953f6d4c25a69e90063c9e7aa4d6afb277b0aadae83dba7afd')
                     text = re.sub(r'(?ms)^#if WC_NEAR_HIT\n.*?^#endif\n', '', text)
                 self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), digest)
         update = source('SharcTrace.slang').split('[shader("raygeneration")]', 1)[1]

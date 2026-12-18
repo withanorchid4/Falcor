@@ -8,12 +8,14 @@ const auto kFlags = ResourceBindFlags::ShaderResource | ResourceBindFlags::Unord
 ref<ComputePass> RTXGIDDGI::createWorldCacheScenePass(const char* entry)
 {
     ProgramDesc desc;
+    if (mOptions.worldCacheSplitView) desc.setShaderModel(ShaderModel::SM6_6);
     desc.addShaderModules(mpScene->getShaderModules());
     desc.addShaderLibrary("RenderPasses/RTXGIDDGI/LumenWorldCacheScene.cs.slang").csEntry(entry);
     desc.addTypeConformances(mpScene->getTypeConformances());
     auto defines=mpScene->getSceneDefines();
     defines.add(mpSampleGenerator->getDefines());
     defines.add("PAD_RANDOM_NUMBERS","0");
+    if (mOptions.worldCacheSplitView) defines.add("WC_SPLIT_VIEW","1");
     defines.add("CACHE_INDIRECT_ONLY",mOptions.cacheIndirectOnly?"1":"0");
     return ComputePass::create(mpDevice,desc,defines,false);
 }
@@ -51,7 +53,7 @@ void RTXGIDDGI::prepareWorldCache(RenderContext* context)
         mpIrradiance = mpDistance = mpProbeData = mpVariability = nullptr;
         if (!mpWCKeys)
         {
-            mpWCKeys = mpDevice->createStructuredBuffer(4,kEntries,kFlags);
+            mpWCKeys = mpDevice->createStructuredBuffer(mOptions.worldCacheSplitView ? 8 : 4,kEntries,kFlags);
             mpWCState = mpDevice->createTypedBuffer(ResourceFormat::R16Uint,kEntries,kFlags);
             mpWCLighting = mpDevice->createTypedBuffer(ResourceFormat::R11G11B10Float,kEntries,kFlags);
             mpWCAccumulation = mpDevice->createStructuredBuffer(16,kEntries,kFlags);
@@ -83,6 +85,7 @@ void RTXGIDDGI::prepareWorldCache(RenderContext* context)
     {
         DefineList defines;
         defines.add("WC_NEAR_HIT", nearHit ? "1" : "0");
+        if (mOptions.worldCacheSplitView) defines.add("WC_SPLIT_VIEW","1");
         mpWorldCacheResolve=ComputePass::create(mpDevice,"RenderPasses/RTXGIDDGI/LumenWorldCache.cs.slang","resolve",defines);
     }
     if (!mpWorldCacheBackprop)
@@ -105,7 +108,11 @@ void RTXGIDDGI::prepareWorldCache(RenderContext* context)
         mWCNeedsFill=true;
     }
     mResetPending = false;
-    if (mOptions.update || mWCNeedsFill) mWCCacheOrigin=mpScene->getCamera()->getPosition();
+    if (mOptions.update || mWCNeedsFill)
+    {
+        mWCCacheOrigin=mpScene->getCamera()->getPosition();
+        mWCCacheOriginB=mOptions.worldCacheViewB;
+    }
     if (mpEnvMapSampler && mpScene->useEnvLight())
     {
         auto source=mpEnvMapSampler->getEnvMap()->getEnvMap();
@@ -178,6 +185,13 @@ void RTXGIDDGI::bindWorldCache(const ShaderVar& root,uint32_t stage)
     cb["gWCMaxAge"]=64u; cb["gWCFilter"]=mOptions.worldCacheFilter?1u:0u;
     cb["gWCMinCell"]=cell; cb["gWCMaxIntensity"]=mOptions.worldCacheMaxIntensity;
     cb["gWCCamera"]=mWCCacheOrigin;
+    if (mOptions.worldCacheSplitView && stage != 5u)
+    {
+        cb["gWCCameraB"]=mWCCacheOriginB;
+        cb["gWCViewB"]=mOptions.worldCacheViewB;
+        cb["gWCForwardB"]=normalize(mOptions.worldCacheTargetB-mOptions.worldCacheViewB);
+        if (stage==6u) root["gWCStats"]=mpWCStats;
+    }
     cb["gWCDistanceScaleSq"]=4.f/(first*first);
     cb["gWCSnappedCamera"]=snapped; cb["gWCSnappedCell"]=coord;
     cb["gWCFrame"]=mWorldCacheFrames;
@@ -229,6 +243,21 @@ void RTXGIDDGI::renderWorldCacheUI(Gui::Widgets& widgets)
     widgets.text(mOptions.sharc?"SHaRC | NVIDIA SDK 1.8.3":"WorldCache | UE diffuse port f914da43");
     widgets.text("Independent surface radiance cache; no DDGI probes.");
     widgets.text("Cache updates: "+std::to_string(mWorldCacheFrames));
+    if (mOptions.worldCacheSplitView)
+    {
+        widgets.text("Split view | shared WorldCache | full Traditional FG");
+        auto pos=mOptions.worldCacheViewB, target=mOptions.worldCacheTargetB;
+        bool changed=widgets.var("B position",pos,-10000.f,10000.f,.05f);
+        changed|=widgets.var("B target",target,-10000.f,10000.f,.05f);
+        if (changed && length(target-pos)>1e-5f)
+        {
+            Properties p;
+            p["worldCacheViewB"]=pos; p["worldCacheTargetB"]=target;
+            setProperties(p);
+        }
+        if (widgets.button("Reset cache")) reset();
+        return;
+    }
     if (!mOptions.sharc && !mOptions.kajiya && !mOptions.amdGI12)
         widgets.text("surfaceCache output: primary-surface cache radiance, black = miss/zero.");
     auto o=mOptions; Properties p;
@@ -278,7 +307,7 @@ void RTXGIDDGI::drawWorldCacheSurface(RenderContext* context, const RenderData& 
 {
     auto output = data.getTexture("surfaceCache");
     if (!output) return;
-    if (!mOptions.worldCache || mOptions.sharc || mOptions.kajiya || mOptions.amdGI12 || !mpWCKeys || !mpWCLighting)
+    if (mOptions.worldCacheSplitView || !mOptions.worldCache || mOptions.sharc || mOptions.kajiya || mOptions.amdGI12 || !mpWCKeys || !mpWCLighting)
     {
         context->clearUAV(output->getUAV().get(), float4(1.f, 0.f, 1.f, 1.f));
         return;

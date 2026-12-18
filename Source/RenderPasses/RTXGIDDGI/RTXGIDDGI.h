@@ -131,6 +131,9 @@ private:
         float worldCacheDensity = 20.f, worldCacheMaxIntensity = 40.f;
         float worldCacheFirstRadius = 5.12f, worldCacheContinueProbability = .5f, worldCacheTraceDistance = 200.f;
         uint32_t worldCacheResolution = 80;
+        // Experimental full-resolution, side-by-side Traditional FG. A uses the scene camera.
+        bool worldCacheSplitView = false;
+        float3 worldCacheViewB = float3(9.f, 1.6f, 0.f), worldCacheTargetB = float3(0.f, 2.f, 0.f);
         bool worldCacheFilter = false; // Optional UE tangent-plane filter; can blur across surface boundaries.
         bool finalGather = false;
         bool hoistNormalOct = true;
@@ -341,6 +344,7 @@ private:
     uint2 mWCPathDim = uint2(0);
     uint32_t mWCMaxVertices = 0, mWCDownsample = 8;
     float3 mWCCacheOrigin = float3(0.f);
+    float3 mWCCacheOriginB = float3(0.f);
     ref<Buffer> mpCommonScaleStats; // 32 requested levels + overflowed level requests, per frame.
     void bindCommonScaleDiagnostics(const ShaderVar& root);
     bool mWorldCacheReset = true, mWCNeedsFill = true;

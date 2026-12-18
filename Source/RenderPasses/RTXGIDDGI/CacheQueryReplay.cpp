@@ -27,6 +27,7 @@ std::vector<uint8_t> replayRead(const ref<Buffer>& buffer)
 Properties RTXGIDDGI::benchmarkCacheQueries(uint32_t width, uint32_t height, uint32_t samples, uint32_t sequence,
     uint32_t warmups, uint32_t repetitions, uint32_t batch)
 {
+    FALCOR_CHECK(!mOptions.worldCacheSplitView, "Query replay only supports single-view keys.");
     FALCOR_CHECK(mpScene && !mOptions.commonScaleEnabled, "Query replay requires a scene and native cache scale.");
     FALCOR_CHECK(!mpScene->hasProceduralGeometry(), "Query replay supports triangle meshes only.");
     const uint32_t backend = mOptions.kajiya ? 2u : (mOptions.sharc ? 1u : 0u);

@@ -75,9 +75,15 @@ void generateWorldCachePaths(uint3 dispatch : SV_DispatchThreadID)
     uint2 pixel = min(path*gWCDownsample + min(uint2(tileRandom*gWCDownsample),gWCDownsample-1u),gFrameDim-1u);
     uint2 coord = wcVertexCoord(path,0u);
     gWCHitRay[coord] = uint4(0xffffffffu,0xffffffffu,0xffffffffu,0u);
+#if WC_SPLIT_VIEW
+    float3 eye, incident;
+    HitInfo hit = wcSplitPrimary(pixel,eye,incident);
+#else
     HitInfo hit = HitInfo(gVBuffer[pixel]);
+    float3 incident = primaryRayDirection(pixel);
+#endif
     if (!hit.isValid()) return;
-    ShadingData sd = loadTriangleSurface(hit,primaryRayDirection(pixel));
+    ShadingData sd = loadTriangleSurface(hit,incident);
     if (!validSurface(sd)) return;
     let material = gScene.materials.getMaterialInstance(sd,ExplicitLodTextureSampler(0.f));
     let properties = material.getProperties(sd);

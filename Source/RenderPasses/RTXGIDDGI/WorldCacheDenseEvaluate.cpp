@@ -11,6 +11,7 @@ ref<Texture> RTXGIDDGI::evaluateWorldCache(uint32_t samples, uint32_t width, uin
 
 ref<Texture> RTXGIDDGI::evaluateCache(uint32_t samples, uint32_t width, uint32_t height, uint32_t sequence, const std::string& outputPath)
 {
+    FALCOR_CHECK(!mOptions.worldCacheSplitView, "Dense evaluation only supports single-view keys.");
     FALCOR_CHECK(mpScene && (mOptions.worldCache || mOptions.kajiya || mOptions.sharc), "evaluateCache requires WC, SHaRC or Kajiya and a scene.");
     const uint32_t backend = mOptions.kajiya ? 2u : (mOptions.sharc ? 1u : 0u);
     if (backend == 1u) FALCOR_CHECK(mpSharcHash && mpSharcResolved && mWorldCacheFrames > 0 && !mWorldCacheReset, "Train a normal SHaRC frame before evaluating.");

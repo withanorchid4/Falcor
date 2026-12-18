@@ -129,6 +129,9 @@ Properties RTXGIDDGI::getProperties() const
     p["worldCacheDensity"] = mOptions.worldCacheDensity; // Legacy serialization only.
     p["worldCacheFirstRadius"] = mOptions.worldCacheFirstRadius;
     p["worldCacheResolution"] = mOptions.worldCacheResolution;
+    p["worldCacheSplitView"] = mOptions.worldCacheSplitView;
+    p["worldCacheViewB"] = mOptions.worldCacheViewB;
+    p["worldCacheTargetB"] = mOptions.worldCacheTargetB;
     p["worldCacheContinueProbability"] = mOptions.worldCacheContinueProbability;
     p["worldCacheTraceDistance"] = mOptions.worldCacheTraceDistance;
     p["worldCacheMaxIntensity"] = mOptions.worldCacheMaxIntensity;
@@ -246,6 +249,9 @@ void RTXGIDDGI::setProperties(const Properties& properties)
     {
         if (name == "gatherLightingMode") continue; // Parsed after algorithm selection; independent of dictionary order.
         if (name == "hashCacheDebugView") { next.hashCacheDebugView = value; continue; }
+        if (name == "worldCacheSplitView") { next.worldCacheSplitView = value; continue; }
+        if (name == "worldCacheViewB") { next.worldCacheViewB = value; continue; }
+        if (name == "worldCacheTargetB") { next.worldCacheTargetB = value; continue; }
         if (name == "cacheIndirectOnly") { next.cacheIndirectOnly = value; continue; }
         if (name == "worldCacheNearHitCells") { next.worldCacheNearHitCells = value; continue; }
         if (name == "kajiyaSamplesPerFrame") { next.kajiyaSamplesPerFrame = value; continue; }
@@ -567,6 +573,22 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         std::isfinite(next.worldCacheTraceDistance) && next.worldCacheTraceDistance >= .0001f && next.worldCacheTraceDistance <= 10000.f &&
         std::isfinite(next.worldCacheContinueProbability) && next.worldCacheContinueProbability >= 0.f && next.worldCacheContinueProbability <= 1.f,
         "Invalid UE World Cache clipmap/continuation settings.");
+    if (next.worldCacheSplitView)
+    {
+        FALCOR_CHECK(next.worldCache && !next.sharc && !next.kajiya && !next.amdGI12 && !next.halfResolutionGather &&
+            !next.kajiyaRTDGI && !next.screenProbeGather && !next.lumenScreenProbeGather && !next.hashCacheDebugView &&
+            next.gatherLightingMode == GatherLightingMode::CommonCache && !next.commonScaleEnabled,
+            "WorldCache split view requires full-resolution Traditional FG with native WorldCache and hash debug off.");
+        float len = length(next.worldCacheTargetB - next.worldCacheViewB);
+        FALCOR_CHECK(std::isfinite(len) && len > 1e-5f, "Invalid WorldCache second camera.");
+        refreshLighting |= any(next.worldCacheViewB != mOptions.worldCacheViewB) || any(next.worldCacheTargetB != mOptions.worldCacheTargetB);
+    }
+    if (next.worldCacheSplitView != mOptions.worldCacheSplitView)
+    {
+        mpWCKeys = nullptr; // Split views use wide keys. Recreate the matching shader programs.
+        mRebuildPrograms = mWorldCacheReset = refreshLighting = true;
+        ++mGatherMethodEpoch;
+    }
     if (next.worldCacheFirstRadius != mOptions.worldCacheFirstRadius || next.worldCacheResolution != mOptions.worldCacheResolution)
         mWorldCacheReset = true;
     if (next.kajiyaRTDGI)
@@ -783,7 +805,7 @@ void RTXGIDDGI::onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags
 void RTXGIDDGI::buildRayProgram(RayProgram& ray, const char* shader, const char* entry)
 {
     ProgramDesc desc;
-    if (mOptions.sharc) desc.setShaderModel(ShaderModel::SM6_6);
+    if (mOptions.sharc || mOptions.worldCacheSplitView) desc.setShaderModel(ShaderModel::SM6_6);
     desc.addShaderModules(mpScene->getShaderModules());
     desc.addShaderLibrary(shader);
     desc.setMaxPayloadSize(32);
@@ -803,6 +825,7 @@ void RTXGIDDGI::buildRayProgram(RayProgram& ray, const char* shader, const char*
     defines.add(mpSampleGenerator->getDefines());
     defines.add("PAD_RANDOM_NUMBERS", "0");
     defines.add("FG_FIXED_DEPTH", fixedDepthGather() ? "1" : "0");
+    if (mOptions.worldCacheSplitView) defines.add("WC_SPLIT_VIEW", "1");
     defines.add("FG_COMMON_LIGHTING", mOptions.gatherLightingMode == GatherLightingMode::CommonCache ? "1" : "0");
     defines.add("FG_SHARED_PRIMARY", sharedPrimaryGather() ? "1" : "0");
     defines.add("LUMEN_SCREEN_PROBE_GATHER", mOptions.lumenScreenProbeGather ? "1" : "0");
@@ -2057,8 +2080,16 @@ Properties RTXGIDDGI::getStats() const
     {
         uint32_t counters[4] = {};
         mpWCStats->getBlob(counters, 0, sizeof(counters));
-        stats["cacheLookups"] = counters[0]; stats["cacheHits"] = counters[1];
-        stats["cacheInsertionFailures"] = counters[2]; stats["cacheOccupied"] = counters[3];
+        if (mOptions.worldCacheSplitView)
+        {
+            stats["splitFineA"] = counters[0]; stats["splitFineB"] = counters[1];
+            stats["splitFineShared"] = counters[2]; stats["splitFineHistory"] = counters[3];
+        }
+        else
+        {
+            stats["cacheLookups"] = counters[0]; stats["cacheHits"] = counters[1];
+            stats["cacheInsertionFailures"] = counters[2]; stats["cacheOccupied"] = counters[3];
+        }
     }
     stats["updatedFrames"] = mUpdatedFrames;
     stats["batchProbeUpdates"] = mOptions.batchProbeUpdates;

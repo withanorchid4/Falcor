@@ -28,6 +28,7 @@ ref<Texture> RTXGIDDGI::evaluateCache(uint32_t samples, uint32_t width, uint32_t
     // Reuse the program across per-frame measurements. Scene changes invalidate it.
     auto defines = mpScene->getSceneDefines();
     defines.add("USE_ANALYTIC_LIGHTS", mpScene->useAnalyticLights() ? "1" : "0");
+    defines.add("WC_ADAPTIVE", useAdaptiveLOD(mOptions) ? "1" : "0");
     defines.add("DENSE_CACHE", std::to_string(backend));
     defines.add("DENSE_SHARC_COMPACT", mOptions.sharcCompact ? "1" : "0");
     if (!mpDenseCacheEvaluation || mpDenseCacheEvaluation->getProgram()->getDefines() != defines)
@@ -128,6 +129,7 @@ Properties RTXGIDDGI::getWorldCacheFingerprint() const
         text << std::hex << std::setfill('0') << std::setw(16) << value;
         result[name] = text.str();
     };
+    if (mpWCAdaptiveHistory) hash("adaptiveHistory", mpWCAdaptiveHistory);
     hash("keys", mpWCKeys); hash("state", mpWCState); hash("lighting", mpWCLighting);
     hash("accumulation", mpWCAccumulation); hash("stats", mpWCStats);
     hash("diagnostics", mpDiagnostics); hash("commonScaleStats", mpCommonScaleStats);

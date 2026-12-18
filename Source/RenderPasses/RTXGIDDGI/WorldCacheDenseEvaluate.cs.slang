@@ -7,7 +7,12 @@ import Utils.Math.MathHelpers;
 import Utils.Geometry.GeometryHelpers;
 #include "Utils/Math/MathConstants.slangh"
 #if DENSE_CACHE == 0
+#if WC_ADAPTIVE
+#include "WorldCacheAdaptive.slangh"
+StructuredBuffer<uint2> gKeys;
+#else
 StructuredBuffer<uint> gKeys;
+#endif
 Buffer<float4> gLighting;
 #elif DENSE_CACHE == 1
 #if DENSE_SHARC_COMPACT
@@ -66,17 +71,45 @@ uint denseNormalBin(float3 n)
     uint axis=a.x>=a.y && a.x>=a.z?0u:(a.y>=a.z?1u:2u);
     return axis*2u+(n[axis]<0.f?1u:0u);
 }
-int denseReadSlot(int4 address,uint bin,out float3 value)
+int denseReadWC(float3 p,int4 address,uint bin,out float3 value,out uint refined)
 {
     uint3 cell=uint3(address.xyz);
     uint level=uint(address.w), face=bin+1u;
     uint key=(cell.x&255u)|((cell.y&255u)<<8)|((cell.z&255u)<<16)|(level<<24)|(face<<29);
+    refined = 0u;
     uint index=denseHash(key)>>12;
     value=0.f;
     for(uint i=0u;i<4u;++i)
     {
         uint slot=(index+i)&(gSize-1u);
+#if WC_ADAPTIVE
+        uint2 stored = gKeys[slot];
+        if (stored.x == key && (stored.y & kWCChildMask) == 0u)
+        {
+            uint flags = stored.y >> 24;
+            uint levels = flags & kWCDepthMask;
+            if (levels > 0u)
+            {
+                uint subcell = wcSubcell(p, gMinCell * float(1u << level), levels);
+                uint start = denseHash(wcAdaptiveHashInput(key,subcell)) >> 12;
+                for (uint j=0u;j<4u;++j)
+                {
+                    uint child = (start+j)&(gSize-1u);
+                    uint2 childKey = gKeys[child];
+                    if (childKey.x == key && (childKey.y & kWCChildMask) == subcell)
+                    {
+                        slot = child;
+                        refined = levels;
+                        break;
+                    }
+                }
+            }
+            value=gLighting[slot].rgb*16.f;
+            return int(slot);
+        }
+#else
         if(gKeys[slot]==key) { value=gLighting[slot].rgb*16.f; return int(slot); }
+#endif
     }
     return -1;
 }
@@ -166,8 +199,11 @@ bool denseLookup(float3 p,float3 n,float3 albedo,out float3 value)
 bool denseLookup(float3 p,float3 n,float3 albedo,out float3 value)
 {
     float width;
+#if DENSE_CACHE == 0
+    uint refined;
+    int slot=denseReadWC(p,denseCell(p,width),denseNormalBin(n),value,refined);
+#else
     int slot=denseReadSlot(denseCell(p,width),denseNormalBin(n),value);
-#if DENSE_CACHE == 1
     value*=sharcMaterialFactor(albedo);
 #endif
     return slot>=0;
@@ -221,7 +257,20 @@ void hashCacheDebug()
     for (uint bin = 0; bin < (DENSE_CACHE == 0 ? 6u : 8u); ++bin)
     {
         float3 rgb;
+#if DENSE_CACHE == 0
+        uint refined;
+        int slot = denseReadWC(sd.posW,address,bin,rgb,refined);
+#if WC_ADAPTIVE
+        if (refined && bin == denseNormalBin(normal))
+        {
+            float fine = width / float(1u << refined);
+            gDebugRows[0] = float4(floor((sd.posW + .0001f) / fine), fine);
+            gDebugRows[1].w = float(address.w) - float(refined);
+        }
+#endif
+#else
         int slot = denseReadSlot(address, bin, rgb);
+#endif
         gDebugRows[4 + bin] = float4(rgb, float(slot));
     }
 }
@@ -247,7 +296,11 @@ bool surfaceLookupWithCoarseFallback(float3 p, float3 n, out float3 value)
         for (uint i = 0u; i < 4u; ++i)
         {
             uint slot = (index + i) & (gSize - 1u);
+#if WC_ADAPTIVE
+            if (gKeys[slot].x == key && (gKeys[slot].y & kWCChildMask) == 0u)
+#else
             if (gKeys[slot] == key)
+#endif
             {
                 // Key existence is native validity; valid black does not fall back.
                 value = gLighting[slot].rgb * 16.f;

@@ -51,6 +51,7 @@ Properties RTXGIDDGI::benchmarkCacheQueries(uint32_t width, uint32_t height, uin
         desc.addTypeConformances(mpScene->getTypeConformances());
         auto defines = mpScene->getSceneDefines();
         defines.add("USE_ANALYTIC_LIGHTS", mpScene->useAnalyticLights() ? "1" : "0");
+        defines.add("WC_ADAPTIVE", useAdaptiveLOD(mOptions) ? "1" : "0");
         defines.add("DENSE_CACHE", std::to_string(backend));
         defines.add("DENSE_SHARC_COMPACT", mOptions.sharcCompact ? "1" : "0");
         defines.add("QUERY_GENERATE", generate ? "1" : "0");

@@ -107,20 +107,25 @@ float3 commonCacheConsume(float3 queryOrigin, ShadingData sd, float segmentLengt
 #endif
 #if LUMEN_WORLD_CACHE
     fgCountRay(7u);
-#if WC_NEAR_HIT
-    if (segmentLength <= gWCNearHitDistance)
+#if WC_NEAR_HIT || WC_ADAPTIVE
+    bool mixed;
+    uint slot = wcLookupSlot(sd.posW, sd.getOrientedFaceNormal(), mixed);
+    if (slot == WC_INVALID)
     {
-        uint slot = wcSlot(wcKey(sd.posW, sd.getOrientedFaceNormal()), false);
-        // Count misses separately so near hits + misses equals the number of local evaluations.
-        if (slot == WC_INVALID)
-        {
-            fgCountRay(9u);
-            return commonCacheLocal(sd, sg);
-        }
+        fgCountRay(9u);
+        return commonCacheLocal(sd, sg);
+    }
+    bool shade = mixed && segmentLength <= gWCMinCell;
+#if WC_NEAR_HIT
+    shade = shade || segmentLength <= gWCNearHitDistance;
+#endif
+    if (shade)
+    {
         fgCountRay(8u);
         float3 indirect = gWCIndirectLighting[slot].rgb / gWCCachePreExposure;
         return finiteRadiance(commonCacheLocal(sd, sg) + indirect, 0u);
     }
+    return finiteRadiance(wcLoadLighting(slot), 0u);
 #endif
 #endif
     FinalGatherCacheResult cached = commonCacheLookup(queryOrigin, sd);

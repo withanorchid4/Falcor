@@ -95,6 +95,12 @@ Properties RTXGIDDGI::getProperties() const
     p["worldCache"] = mOptions.worldCache;
     p["hashCacheDebugView"] = mOptions.hashCacheDebugView;
     p["cacheIndirectOnly"] = mOptions.cacheIndirectOnly;
+    p["worldCacheMixedVariance"] = mOptions.worldCacheMixedVariance;
+    p["worldCacheAdaptiveLOD"] = mOptions.worldCacheAdaptiveLOD;
+    p["worldCacheAdaptiveLevels"] = mOptions.worldCacheAdaptiveLevels;
+    p["worldCacheAdaptiveMinCell"] = mOptions.worldCacheAdaptiveMinCell;
+    p["worldCacheDirectVariance"] = mOptions.worldCacheDirectVariance;
+    p["worldCacheNormalVariance"] = mOptions.worldCacheNormalVariance;
     p["worldCacheNearHitCells"] = mOptions.worldCacheNearHitCells;
     p["sharc"] = mOptions.sharc;
     p["amdGI12"] = mOptions.amdGI12;
@@ -253,6 +259,12 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         if (name == "worldCacheViewB") { next.worldCacheViewB = value; continue; }
         if (name == "worldCacheTargetB") { next.worldCacheTargetB = value; continue; }
         if (name == "cacheIndirectOnly") { next.cacheIndirectOnly = value; continue; }
+        if (name == "worldCacheMixedVariance") { next.worldCacheMixedVariance = value; continue; }
+        if (name == "worldCacheAdaptiveLOD") { next.worldCacheAdaptiveLOD = value; continue; }
+        if (name == "worldCacheAdaptiveLevels") { next.worldCacheAdaptiveLevels = value; continue; }
+        if (name == "worldCacheAdaptiveMinCell") { next.worldCacheAdaptiveMinCell = value; continue; }
+        if (name == "worldCacheDirectVariance") { next.worldCacheDirectVariance = value; continue; }
+        if (name == "worldCacheNormalVariance") { next.worldCacheNormalVariance = value; continue; }
         if (name == "worldCacheNearHitCells") { next.worldCacheNearHitCells = value; continue; }
         if (name == "kajiyaSamplesPerFrame") { next.kajiyaSamplesPerFrame = value; continue; }
         if (name == "kajiyaValidationSamplesPerFrame") { next.kajiyaValidationSamplesPerFrame = value; continue; }
@@ -663,6 +675,31 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         ++mGatherMethodEpoch;
         mOptionsChanged = true;
     }
+    FALCOR_CHECK(next.worldCacheAdaptiveLevels >= 1u && next.worldCacheAdaptiveLevels <= 6u &&
+        std::isfinite(next.worldCacheAdaptiveMinCell) && next.worldCacheAdaptiveMinCell >= 0.f &&
+        std::isfinite(next.worldCacheMixedVariance) && next.worldCacheMixedVariance >= 0.f &&
+        std::isfinite(next.worldCacheDirectVariance) && next.worldCacheDirectVariance >= 0.f &&
+        std::isfinite(next.worldCacheNormalVariance) && next.worldCacheNormalVariance >= 0.f,
+        "Adaptive LOD expects 1-6 levels and finite, nonnegative variance thresholds.");
+    if (useAdaptiveLOD(next) != useAdaptiveLOD(mOptions))
+    {
+        // Adaptive keys include a subcell address. No history or shader binding can cross this transition.
+        mpWCKeys = mpWCAdaptiveHistory = mpWCAdaptiveMoments = nullptr;
+        mpWCChildEntry = nullptr;
+        mpWCIndirectLighting = mpWCIndirectSum = nullptr;
+        mpWorldCacheSurface = mpDenseCacheEvaluation = nullptr;
+        mRebuildPrograms = mWorldCacheReset = refreshLighting = true;
+        ++mGatherMethodEpoch;
+    }
+    else if (useAdaptiveLOD(next) && (next.worldCacheAdaptiveLevels != mOptions.worldCacheAdaptiveLevels ||
+        next.worldCacheAdaptiveMinCell != mOptions.worldCacheAdaptiveMinCell ||
+        next.worldCacheMixedVariance != mOptions.worldCacheMixedVariance ||
+        next.worldCacheDirectVariance != mOptions.worldCacheDirectVariance ||
+        next.worldCacheNormalVariance != mOptions.worldCacheNormalVariance))
+    {
+        mWorldCacheReset = refreshLighting = true;
+        ++mGatherMethodEpoch;
+    }
     if (next.enableGI != mOptions.enableGI) { mKajiyaRTDGI.reset = true; mLumenScreenProbe.reset = true; mComparisonDirectState.reset = true; }
     if (next.screenProbeAdaptiveAllocationFraction != mOptions.screenProbeAdaptiveAllocationFraction)
     {
@@ -805,7 +842,7 @@ void RTXGIDDGI::onSceneUpdates(RenderContext* context, IScene::UpdateFlags flags
 void RTXGIDDGI::buildRayProgram(RayProgram& ray, const char* shader, const char* entry)
 {
     ProgramDesc desc;
-    if (mOptions.sharc || mOptions.worldCacheSplitView) desc.setShaderModel(ShaderModel::SM6_6);
+    if (mOptions.sharc || mOptions.worldCacheSplitView || useAdaptiveLOD(mOptions)) desc.setShaderModel(ShaderModel::SM6_6);
     desc.addShaderModules(mpScene->getShaderModules());
     desc.addShaderLibrary(shader);
     desc.setMaxPayloadSize(32);
@@ -920,7 +957,7 @@ void RTXGIDDGI::createPrograms()
     for (auto& pass : mpKjLifecycle) pass = nullptr;
     mKjReset = true;
     mWorldCacheTrace = {};
-    mpWorldCacheLightGrid = mpWorldCacheGenerate = mpWorldCacheLast = mpWorldCacheDirect = mpWorldCacheResolve = mpWorldCacheBackprop = nullptr;
+    mpWorldCacheLightGrid = mpWorldCacheGenerate = mpWorldCacheLast = mpWorldCacheDirect = mpWorldCacheResolve = mpWorldCacheBackprop = mpWorldCacheRefine = nullptr;
     // WRC pipelines are compiled lazily and never replace the original traceProbes entry point.
     mWrcTrace = {};
     mpWrcBuild = mpWrcPrepare = mpWrcShade = mpWrcGather = mpWrcMaintain = nullptr;
@@ -1353,6 +1390,7 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     changed |= ray.program->addDefine("COMMON_CACHE_GATHER", mOptions.commonCacheGather ? "1" : "0");
     const bool indirectOnly = mOptions.cacheIndirectOnly && mOptions.worldCache && !mOptions.kajiya && !mOptions.amdGI12 && !fixedDepthGather();
     changed |= ray.program->addDefine("CACHE_INDIRECT_ONLY", indirectOnly ? "1" : "0");
+    changed |= ray.program->addDefine("WC_ADAPTIVE", useAdaptiveLOD(mOptions) ? "1" : "0");
     changed |= ray.program->addDefine("WC_NEAR_HIT", useNearHitLighting(mOptions) && &ray != &mWorldCacheTrace ? "1" : "0");
     changed |= ray.program->addDefine("SHARC_UPDATE", mOptions.sharc && &ray == &mWorldCacheTrace ? "1" : "0");
     changed |= ray.program->addDefine("SHARC_QUERY", mOptions.sharc && &ray != &mWorldCacheTrace ? "1" : "0");
@@ -2076,11 +2114,19 @@ Properties RTXGIDDGI::getStats() const
     }
     stats["worldCacheUpdates"] = mWorldCacheFrames;
     stats["cacheIndirectOnly"] = mOptions.cacheIndirectOnly;
+    stats["worldCacheAdaptiveLOD"] = useAdaptiveLOD(mOptions);
     if (mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && !mOptions.amdGI12 && mpWCStats)
     {
         uint32_t counters[4] = {};
         mpWCStats->getBlob(counters, 0, sizeof(counters));
-        if (mOptions.worldCacheSplitView)
+        if (useAdaptiveLOD(mOptions))
+        {
+            stats["adaptiveParents"] = counters[0];
+            stats["adaptiveSplit"] = counters[1];
+            stats["adaptiveChildren"] = counters[2];
+            stats["adaptiveInsertFailures"] = counters[3];
+        }
+        else if (mOptions.worldCacheSplitView)
         {
             stats["splitFineA"] = counters[0]; stats["splitFineB"] = counters[1];
             stats["splitFineShared"] = counters[2]; stats["splitFineHistory"] = counters[3];

@@ -117,12 +117,28 @@ void updateWorldCache()
         float3 normal = sd.getOrientedFaceNormal();
         gWCHitT[coord] = payload.hitT;
         gWCHitRay[coord] = packed;
-        gWCEntry[coord] = wcSlot(wcKey(sd.posW,normal),true);
+        WCKey key = wcKey(sd.posW,normal);
+        uint flags;
+        uint entry = wcFindSlot(key,true,flags);
+        gWCEntry[coord] = entry;
+#if WC_ADAPTIVE
+        uint childFlags;
+        uint child = wcRefinedSlot(uint(key),flags,sd.posW,true,childFlags);
+        // Continue training new cells but never consume them as a next vertex yet.
+        gWCChildEntry[coord] = (childFlags & kWCReady) != 0u ? child : (child | kWCUnready);
+#endif
         gWCAlbedo[coord] = properties.diffuseReflectionAlbedo;
         gWCNormal[coord] = wcPackDirection(properties.guideNormal);
         gWCEmissive[coord] = properties.emission*gWCViewPreExposure;
         gWCContinuation[coord] = float3(0.f);
+#if WC_ADAPTIVE
+        // The unsorted material pass only reserves 0xffff for an invalid vertex.
+        // Keep oct8 geometry normals here; normal maps should not force subdivisions.
+        uint oct = wcPackDirection(normal);
+        gWCSortKey[coord] = min(((oct >> 8) & 255u) | ((oct >> 16) & 0xff00u), 65534u);
+#else
         gWCSortKey[coord] = 0u;
+#endif
         float3 direction = wcCosineDirection(normal,wcRandom16(path,i,4u).xy);
         packed = wcPackRay(wcBiasedOrigin(sd.posW,normal,direction,float2(.001f,.0005f)),direction);
         bool nextMaterial = i+1u<gWCMaxVertices && wcRandom16(path,i,3u).x<gWCContinueProbability;

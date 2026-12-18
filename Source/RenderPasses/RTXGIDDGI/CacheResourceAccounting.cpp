@@ -81,7 +81,10 @@ Properties RTXGIDDGI::getCacheResourceStats() const
         a.buffer("mpWCState", mpWCState, "persistent", "cache age and history");
         a.buffer("mpWCLighting", mpWCLighting, "persistent", "resolved radiance history");
         a.buffer("mpWCAccumulation", mpWCAccumulation, "scratch", "per-update fixed-point accumulation; reset by resolve");
-        if (mpWCIndirectLighting) a.buffer("mpWCIndirectLighting", mpWCIndirectLighting, "persistent", "indirect term for near FG hits");
+        if (mpWCAdaptiveHistory) a.buffer("mpWCAdaptiveHistory", mpWCAdaptiveHistory, "persistent", "adaptive LOD moments and split decisions");
+        if (mpWCAdaptiveMoments) a.buffer("mpWCAdaptiveMoments", mpWCAdaptiveMoments, "scratch", "direct-light moments per frame");
+        if (mpWCChildEntry) a.texture("mpWCChildEntry", mpWCChildEntry, "scratch", "refined cache path vertices");
+        if (mpWCIndirectLighting) a.buffer("mpWCIndirectLighting", mpWCIndirectLighting, "persistent", "indirect term for near or mixed FG hits");
         if (mpWCIndirectSum) a.buffer("mpWCIndirectSum", mpWCIndirectSum, "scratch", "per-update indirect sum for near FG hits");
         a.buffer("mpWCLightGridCount", mpWCLightGridCount, "scratch", "rebuilt per-update light-grid counts");
         a.buffer("mpWCLightGridIndices", mpWCLightGridIndices, "scratch", "rebuilt per-update light-grid indices");

@@ -8,7 +8,7 @@ const auto kFlags = ResourceBindFlags::ShaderResource | ResourceBindFlags::Unord
 ref<ComputePass> RTXGIDDGI::createWorldCacheScenePass(const char* entry)
 {
     ProgramDesc desc;
-    if (mOptions.worldCacheSplitView) desc.setShaderModel(ShaderModel::SM6_6);
+    if (mOptions.worldCacheSplitView || useAdaptiveLOD(mOptions)) desc.setShaderModel(ShaderModel::SM6_6);
     desc.addShaderModules(mpScene->getShaderModules());
     desc.addShaderLibrary("RenderPasses/RTXGIDDGI/LumenWorldCacheScene.cs.slang").csEntry(entry);
     desc.addTypeConformances(mpScene->getTypeConformances());
@@ -16,6 +16,7 @@ ref<ComputePass> RTXGIDDGI::createWorldCacheScenePass(const char* entry)
     defines.add(mpSampleGenerator->getDefines());
     defines.add("PAD_RANDOM_NUMBERS","0");
     if (mOptions.worldCacheSplitView) defines.add("WC_SPLIT_VIEW","1");
+    defines.add("WC_ADAPTIVE",useAdaptiveLOD(mOptions)?"1":"0");
     defines.add("CACHE_INDIRECT_ONLY",mOptions.cacheIndirectOnly?"1":"0");
     return ComputePass::create(mpDevice,desc,defines,false);
 }
@@ -42,6 +43,7 @@ void RTXGIDDGI::bindWorldCacheScenePass(RenderContext* context,const ref<Compute
 }
 void RTXGIDDGI::prepareWorldCache(RenderContext* context)
 {
+    const bool adaptive = useAdaptiveLOD(mOptions);
     if (!mpWCBlueNoise)
     {
         mpWCBlueNoise=Texture::createFromFile(mpDevice,getRuntimeDirectory()/"data/worldcache/ue_vec2_128x128x64.png",false,false);
@@ -53,7 +55,12 @@ void RTXGIDDGI::prepareWorldCache(RenderContext* context)
         mpIrradiance = mpDistance = mpProbeData = mpVariability = nullptr;
         if (!mpWCKeys)
         {
-            mpWCKeys = mpDevice->createStructuredBuffer(mOptions.worldCacheSplitView ? 8 : 4,kEntries,kFlags);
+            mpWCKeys = mpDevice->createStructuredBuffer((mOptions.worldCacheSplitView || adaptive) ? 8 : 4,kEntries,kFlags);
+            if (adaptive)
+            {
+                mpWCAdaptiveHistory = mpDevice->createStructuredBuffer(8,kEntries,kFlags);
+                mpWCAdaptiveMoments = mpDevice->createStructuredBuffer(4,kEntries,kFlags);
+            }
             mpWCState = mpDevice->createTypedBuffer(ResourceFormat::R16Uint,kEntries,kFlags);
             mpWCLighting = mpDevice->createTypedBuffer(ResourceFormat::R11G11B10Float,kEntries,kFlags);
             mpWCAccumulation = mpDevice->createStructuredBuffer(16,kEntries,kFlags);
@@ -75,9 +82,13 @@ void RTXGIDDGI::prepareWorldCache(RenderContext* context)
     if (!mpWorldCacheLast) mpWorldCacheLast=createWorldCacheScenePass("traceWorldCacheLastBounce");
     if (!mpWorldCacheDirect) mpWorldCacheDirect=createWorldCacheScenePass("directWorldCache");
     const bool nearHit = useNearHitLighting(mOptions);
-    if (nearHit && !mpWCIndirectLighting)
+    if ((nearHit || adaptive) && !mpWCIndirectLighting)
     {
         mpWCIndirectLighting = mpDevice->createTypedBuffer(ResourceFormat::R11G11B10Float,kEntries,kFlags);
+        mWorldCacheReset = true;
+    }
+    if (nearHit && !mpWCIndirectSum)
+    {
         mpWCIndirectSum = mpDevice->createStructuredBuffer(12,kEntries,kFlags);
         mWorldCacheReset = true;
     }
@@ -85,6 +96,7 @@ void RTXGIDDGI::prepareWorldCache(RenderContext* context)
     {
         DefineList defines;
         defines.add("WC_NEAR_HIT", nearHit ? "1" : "0");
+        defines.add("WC_ADAPTIVE",adaptive ? "1" : "0");
         if (mOptions.worldCacheSplitView) defines.add("WC_SPLIT_VIEW","1");
         mpWorldCacheResolve=ComputePass::create(mpDevice,"RenderPasses/RTXGIDDGI/LumenWorldCache.cs.slang","resolve",defines);
     }
@@ -93,7 +105,14 @@ void RTXGIDDGI::prepareWorldCache(RenderContext* context)
         DefineList defines;
         defines.add("CACHE_INDIRECT_ONLY", mOptions.cacheIndirectOnly ? "1" : "0");
         defines.add("WC_NEAR_HIT", nearHit ? "1" : "0");
+        defines.add("WC_ADAPTIVE",adaptive ? "1" : "0");
         mpWorldCacheBackprop=ComputePass::create(mpDevice,"RenderPasses/RTXGIDDGI/LumenWorldCache.cs.slang","backprop",defines);
+    }
+    if (adaptive && !mpWorldCacheRefine)
+    {
+        DefineList defines;
+        defines.add("WC_ADAPTIVE","1");
+        mpWorldCacheRefine = ComputePass::create(mpDevice,"RenderPasses/RTXGIDDGI/LumenWorldCache.cs.slang","refine",defines);
     }
     // Only the explicit WC invalidation channel owns persistent history.
     // Shared DDGI/WRC option changes must not clear this backend.
@@ -101,8 +120,10 @@ void RTXGIDDGI::prepareWorldCache(RenderContext* context)
     if (mWorldCacheReset)
     {
         for (auto b:{mpWCKeys,mpWCState,mpWCLighting,mpWCAccumulation,mpWCStats,mpDiagnostics}) context->clearUAV(b->getUAV().get(),uint4(0));
-        if (nearHit)
-            for (auto b:{mpWCIndirectLighting,mpWCIndirectSum}) context->clearUAV(b->getUAV().get(),uint4(0));
+        if (adaptive)
+            for (auto b:{mpWCAdaptiveHistory,mpWCAdaptiveMoments}) context->clearUAV(b->getUAV().get(),uint4(0));
+        if (nearHit || adaptive) context->clearUAV(mpWCIndirectLighting->getUAV().get(),uint4(0));
+        if (nearHit) context->clearUAV(mpWCIndirectSum->getUAV().get(),uint4(0));
         mUpdatedFrames=mWorldCacheFrames=0;
         mWorldCacheReset=mResetPending=false;
         mWCNeedsFill=true;
@@ -142,6 +163,36 @@ void RTXGIDDGI::prepareWorldCache(RenderContext* context)
 }
 void RTXGIDDGI::bindWorldCache(const ShaderVar& root,uint32_t stage)
 {
+    if (useAdaptiveLOD(mOptions))
+    {
+        if (stage==2u || stage==5u || stage==8u) root["gWCChildEntry"]=mpWCChildEntry;
+        if (stage==5u || stage==6u || stage==8u) root["gWCAdaptiveHistory"]=mpWCAdaptiveHistory;
+        if (stage==5u || stage==8u)
+        {
+            root["gWCAdaptiveMoments"]=mpWCAdaptiveMoments;
+            root["WorldCacheCB"]["gWCMixedVariance"] =
+                (mOptions.commonCacheGather && mOptions.worldCacheDirectVariance > 0.f) ? mOptions.worldCacheMixedVariance : 0.f;
+        }
+        if (stage==8u)
+        {
+            root["gWCSortKey"]=mpWCSortKey;
+            root["gWCEntry"]=mpWCEntry;
+            root["gWCKeys"]=mpWCKeys;
+            root["gWCState"]=mpWCState;
+            root["gWCAccumulation"]=mpWCAccumulation;
+        }
+        if (stage==2u || stage==6u) root["gWCStats"]=mpWCStats;
+        if (stage==5u)
+        {
+            root["gWCEmissive"]=mpWCEmissive;
+            if (!useNearHitLighting(mOptions))
+            {
+                root["gWCState"]=mpWCState;
+                root["gWCIndirectLighting"]=mpWCIndirectLighting;
+            }
+        }
+        if (stage==2u || stage==6u) root["WorldCacheCB"]["gWCAdaptiveStats"]=mOptions.gatherRayStats ? 1u : 0u;
+    }
     if(stage==1u) root["gWCBlueNoise"]=mpWCBlueNoise;
     if(stage==2u || stage==3u) {root["gWCSkyCube"]=mpWCSkyCube; root["gWCSkySampler"]=mpSampler;}
     if(stage==4u || stage==7u || (stage==3u && mOptions.cacheIndirectOnly))
@@ -153,11 +204,9 @@ void RTXGIDDGI::bindWorldCache(const ShaderVar& root,uint32_t stage)
     if(stage==6u) root["gWCState"]=mpWCState;
     if(stage==0u || stage==3u || stage==5u || stage==6u) root["gWCLighting"]=mpWCLighting;
     if(stage==5u || stage==6u) root["gWCAccumulation"]=mpWCAccumulation;
-    if (useNearHitLighting(mOptions))
-    {
-        if (stage==5u || stage==6u) root["gWCIndirectSum"]=mpWCIndirectSum;
-        if (stage==0u || stage==6u) root["gWCIndirectLighting"]=mpWCIndirectLighting;
-    }
+    if (useNearHitLighting(mOptions) && (stage==5u || stage==6u)) root["gWCIndirectSum"]=mpWCIndirectSum;
+    if ((useNearHitLighting(mOptions) || useAdaptiveLOD(mOptions)) && (stage==0u || stage==6u))
+        root["gWCIndirectLighting"]=mpWCIndirectLighting;
 #if 0 // Official non-debug path has no per-lookup/per-entry diagnostic atomics.
     root["gWCStats"]=mpWCStats;
 #endif
@@ -183,6 +232,18 @@ void RTXGIDDGI::bindWorldCache(const ShaderVar& root,uint32_t stage)
     cb["gWCSize"]=kEntries; cb["gWCDownsample"]=mWCDownsample;
     cb["gWCBounces"]=mOptions.worldCacheBounces; cb["gWCHistory"]=mOptions.worldCacheHistory;
     cb["gWCMaxAge"]=64u; cb["gWCFilter"]=mOptions.worldCacheFilter?1u:0u;
+    if (useAdaptiveLOD(mOptions) && stage==8u)
+    {
+        // Keep this signed: a coarse distance LOD can be subdivided even if
+        // the base clipmap is already below the physical cell-size limit.
+        const double minCell = mOptions.worldCacheAdaptiveMinCell;
+        const int32_t baseReduction = minCell > 0.0
+            ? int32_t(std::floor(std::log2(double(cell) / minCell) + 1e-6))
+            : int32_t(mOptions.worldCacheAdaptiveLevels);
+        cb["gWCBaseReduction"]=baseReduction;
+        cb["gWCAdaptiveLevels"]=mOptions.worldCacheAdaptiveLevels;
+        cb["gWCVarianceThreshold"]=float2(mOptions.worldCacheDirectVariance,mOptions.worldCacheNormalVariance);
+    }
     cb["gWCMinCell"]=cell; cb["gWCMaxIntensity"]=mOptions.worldCacheMaxIntensity;
     cb["gWCCamera"]=mWCCacheOrigin;
     if (mOptions.worldCacheSplitView && stage != 5u)
@@ -211,6 +272,8 @@ void RTXGIDDGI::updateWorldCache(RenderContext* context,const RenderData& data)
     uint32_t effectiveDownsample=std::max(mOptions.worldCacheDownsample,std::max((frameDim.x+8191u)/8192u,(frameDim.y+maxPathHeight-1u)/maxPathHeight));
     mWCDownsample=effectiveDownsample;
     uint2 dim=(frameDim+uint2(effectiveDownsample-1u))/effectiveDownsample;
+    if (useAdaptiveLOD(mOptions) && (any(dim!=mWCPathDim) || vertices!=mWCMaxVertices || !mpWCChildEntry))
+        mpWCChildEntry=mpDevice->createTexture2D(dim.x,dim.y*vertices,ResourceFormat::R32Uint,1,1,nullptr,kFlags);
     if (any(dim!=mWCPathDim) || vertices!=mWCMaxVertices || !mpWCHitT)
     {
         mWCPathDim=dim; mWCMaxVertices=vertices;
@@ -235,6 +298,12 @@ void RTXGIDDGI::updateWorldCache(RenderContext* context,const RenderData& data)
     if(mOptions.worldCacheBounces>vertices) {FALCOR_PROFILE(context,"LastBounce");compute(mpWorldCacheLast,dim);} barrier();
     {FALCOR_PROFILE(context,"DirectLighting");compute(mpWorldCacheDirect,uint2(dim.x,dim.y*vertices));} barrier();
     {FALCOR_PROFILE(context,"Backprop");bindWorldCache(mpWorldCacheBackprop->getRootVar(),5u);mpWorldCacheBackprop->execute(context,uint3(dim,1));} barrier();
+    if (useAdaptiveLOD(mOptions))
+    {
+        FALCOR_PROFILE(context,"AdaptiveRefine");
+        bindWorldCache(mpWorldCacheRefine->getRootVar(),8u);
+        mpWorldCacheRefine->execute(context,uint3(dim.x,dim.y*vertices,2u));
+    }
     {FALCOR_PROFILE(context,"CacheUpdate");bindWorldCache(mpWorldCacheResolve->getRootVar(),6u);mpWorldCacheResolve->execute(context,uint3(kEntries,1,1));} barrier();
     ++mWorldCacheFrames; mWCNeedsFill=false;
 }
@@ -265,8 +334,34 @@ void RTXGIDDGI::renderWorldCacheUI(Gui::Widgets& widgets)
     if(widgets.button("Reset cache")) reset();
     if (!o.amdGI12 && !fixedDepthGather())
     {
-        if (widgets.checkbox("Cache indirect only", o.cacheIndirectOnly)) p["cacheIndirectOnly"] = o.cacheIndirectOnly;
+        if (widgets.checkbox("Cache indirect only", o.cacheIndirectOnly))
+        {
+            p["cacheIndirectOnly"] = o.cacheIndirectOnly;
+            if (o.cacheIndirectOnly && !o.sharc && !o.kajiya) p["worldCacheAdaptiveLOD"] = false;
+        }
         widgets.tooltip("Evaluate direct lighting and emission at the final gather hit. Switching clears the cache and GI history.");
+        if (!o.sharc && !o.kajiya)
+        {
+            bool adaptive=useAdaptiveLOD(o);
+            if (widgets.checkbox("Adaptive LOD",adaptive))
+            {
+                p["worldCacheAdaptiveLOD"]=adaptive;
+                if (adaptive) p["cacheIndirectOnly"]=false;
+            }
+            widgets.tooltip("Refine cells with high direct-light or geometric-normal variance. Enabling this uses complete radiance.");
+            if (useAdaptiveLOD(o))
+            {
+                if (widgets.var("Minimum cell (m)",o.worldCacheAdaptiveMinCell,0.f,1.f,.001f)) p["worldCacheAdaptiveMinCell"]=o.worldCacheAdaptiveMinCell;
+                widgets.tooltip("Minimum width after local refinement at any distance. Zero disables this limit.");
+                if (widgets.var("Max LOD reduction",o.worldCacheAdaptiveLevels,1u,6u)) p["worldCacheAdaptiveLevels"]=o.worldCacheAdaptiveLevels;
+                if (widgets.var("Direct variance",o.worldCacheDirectVariance,0.f,32.f,.01f)) p["worldCacheDirectVariance"]=o.worldCacheDirectVariance;
+                widgets.tooltip("Variance of log2(1 + direct luminance). Zero disables the light test.");
+                if (widgets.var("Normal variance",o.worldCacheNormalVariance,0.f,1.f,.005f)) p["worldCacheNormalVariance"]=o.worldCacheNormalVariance;
+                widgets.tooltip("One minus squared length of the mean geometric normal. Zero disables the normal test.");
+                if (widgets.var("Mixed hit variance",o.worldCacheMixedVariance,0.f,32.f,.01f)) p["worldCacheMixedVariance"]=o.worldCacheMixedVariance;
+                widgets.tooltip("Shade mixed hits within one finest cell using local direct light and cached indirect. Shared cache lighting only. Zero disables this correction.");
+            }
+        }
         if (!o.sharc && o.commonCacheGather && !o.cacheIndirectOnly)
         {
             if (widgets.var("Near hit lighting (cells)",o.worldCacheNearHitCells,0.f,256.f,.25f))
@@ -321,6 +416,7 @@ void RTXGIDDGI::drawWorldCacheSurface(RenderContext* context, const RenderData& 
         desc.addTypeConformances(mpScene->getTypeConformances());
         auto defines = mpScene->getSceneDefines();
         defines.add("DENSE_CACHE", "0");
+        defines.add("WC_ADAPTIVE", useAdaptiveLOD(mOptions) ? "1" : "0");
         defines.add("USE_ANALYTIC_LIGHTS", "0");
         mpWorldCacheSurface = ComputePass::create(mpDevice, desc, defines, true);
     }

@@ -90,18 +90,25 @@ class CacheNativeComparisonContract(unittest.TestCase):
         self.assertIn('2.f*mOptions.worldCacheFirstRadius/float(mOptions.worldCacheResolution)', host)
         wc = source('LumenWorldCache.cs.slang').split('void backprop(', 1)[1]
         self.assertLess(wc.index('gWCIndirectSum[entry]'), wc.index('sample += wcClampRadiance(gWCDirect[coord])'))
-        fg = source('UnifiedFinalGather.slang').split('if (segmentLength <= gWCNearHitDistance)', 1)[1].split('#endif', 1)[0]
-        self.assertIn('gWCIndirectLighting[slot]', fg)
-        self.assertIn('commonCacheLocal(sd, sg) + indirect', fg)
-        self.assertNotIn('wcLoadLighting', fg)
-        self.assertIn('if (slot == WC_INVALID)', fg)
+        self.assertIn('if ((nextChild & kWCUnready) == 0u) nextEntry = nextChild;', wc)
+        fg = source('UnifiedFinalGather.slang').split('float3 commonCacheConsume(', 1)[1]
+        lookup, body = fg.split('if (shade)', 1)
+        self.assertIn('bool shade = mixed && segmentLength <= gWCMinCell;', lookup)
+        self.assertIn('shade = shade || segmentLength <= gWCNearHitDistance;', lookup)
+        self.assertIn('if (slot == WC_INVALID)', lookup)
+        self.assertIn('return commonCacheLocal(sd, sg);', lookup)
+        local, fallback = body.split('\n    }', 1)
+        self.assertIn('gWCIndirectLighting[slot]', local)
+        self.assertIn('commonCacheLocal(sd, sg) + indirect', local)
+        self.assertNotIn('wcLoadLighting', local)
+        self.assertIn('wcLoadLighting(slot)', fallback.split('#endif', 1)[0])
 
     def test_native_update_resolve_sources_frozen(self):
         # WC and SHaRC training now have an opt-in indirect-only branch.
         # Pin both branches; SHaRC resolve and the SDK remain unchanged.
         expected = {
-            'LumenWorldCacheTrace.slang': '0c5bc23ffa69c75f157143734b8fd4b8911bcf0b528b21615e00598b47ad270a',
-            'LumenWorldCache.cs.slang': '719c5143afb07f47c37377e3b5dd710186db080a17d2ede9ba469a2302b2b9c9',
+            'LumenWorldCacheTrace.slang': 'ecacf279463d8e95647ffa5b2794a164eaebc8a56b9bd40b6f502a6002706977',
+            'LumenWorldCache.cs.slang': 'ad32a4a0083c06948d18f68214555e909b51dc953f2c4138612eb976e8c5f520',
             # Host scale/budget bindings and parameter construction now have explicit
             # opt-in experiment controls, covered by test_common_cache_scale.py.
             # Keep native resolve and update transport byte-frozen below (not SDK edits).
@@ -111,9 +118,9 @@ class CacheNativeComparisonContract(unittest.TestCase):
             with self.subTest(name=name):
                 text = source(name)
                 if name == 'LumenWorldCache.cs.slang':
-                    # Pin the experimental variant and verify the unchanged base transport separately.
+                    # Pin the full shader and the source without the near-hit-only blocks.
                     self.assertEqual(hashlib.sha256(text.encode()).hexdigest(),
-                                     '9d3ce782797eea953f6d4c25a69e90063c9e7aa4d6afb277b0aadae83dba7afd')
+                                     '60cf926dfba48b3cad048301c867a003b626015594ba8814a21905484ecd1f43')
                     text = re.sub(r'(?ms)^#if WC_NEAR_HIT\n.*?^#endif\n', '', text)
                 self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), digest)
         update = source('SharcTrace.slang').split('[shader("raygeneration")]', 1)[1]

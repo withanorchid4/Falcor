@@ -106,6 +106,12 @@ private:
         bool worldCache = false;
         bool hashCacheDebugView = false;
         bool cacheIndirectOnly = false; // WC/SHaRC: shade local emission and direct light at the FG hit.
+        bool worldCacheAdaptiveLOD = false;
+        float worldCacheMixedVariance = 0.20f; // Shade unresolved high-variance hits within one finest cell. Zero keeps pure LOD.
+        uint32_t worldCacheAdaptiveLevels = 5;
+        float worldCacheAdaptiveMinCell = 0.016f;
+        float worldCacheDirectVariance = 0.035f;
+        float worldCacheNormalVariance = 0.04f;
         float worldCacheNearHitCells = 0.f; // Full WC only: locally shade hits within N finest cells.
         bool amdGI12 = false; // Native AMD GI-1.2 updater and screen-probe interpolation.
         bool amdGI12NativeGather = true; // False explicitly selects shared FG comparison.
@@ -197,6 +203,11 @@ private:
         uint32_t wrcCellsLod = 0; // 0 shows every occupied LOD.
         float wrcCellsOpacity = 0.65f;
     } mOptions;
+    static bool useAdaptiveLOD(const Options& o)
+    {
+        return o.worldCacheAdaptiveLOD && o.worldCache && !o.sharc && !o.kajiya && !o.amdGI12 &&
+            !o.cacheIndirectOnly && !o.worldCacheSplitView && o.gatherLightingMode != GatherLightingMode::FixedDepth;
+    }
     static bool useNearHitLighting(const Options& o)
     {
         return o.worldCache && !o.sharc && !o.kajiya && !o.amdGI12 && o.commonCacheGather &&
@@ -331,7 +342,7 @@ private:
     float2 mHashCursor = float2(.5f);
     bool mShowRawSharc = false;
     RayProgram mWorldCacheTrace;
-    ref<ComputePass> mpWorldCacheLightGrid, mpWorldCacheGenerate, mpWorldCacheLast, mpWorldCacheDirect, mpWorldCacheResolve, mpWorldCacheBackprop;
+    ref<ComputePass> mpWorldCacheLightGrid, mpWorldCacheGenerate, mpWorldCacheLast, mpWorldCacheDirect, mpWorldCacheResolve, mpWorldCacheBackprop, mpWorldCacheRefine;
     ref<Buffer> mpWCLightGridCount, mpWCLightGridIndices;
     ref<Texture> mpWCSkyCube, mpWCSkySource, mpWCSkyMipSource, mpWCBlueNoise;
     ref<Sampler> mpWCSkySourceSampler;
@@ -339,6 +350,8 @@ private:
     ref<ComputePass> createWorldCacheScenePass(const char* entry);
     void bindWorldCacheScenePass(RenderContext* context, const ref<ComputePass>& pass, const RenderData& data);
     ref<Buffer> mpWCState, mpWCKeys, mpWCLighting, mpWCAccumulation, mpWCStats;
+    ref<Buffer> mpWCAdaptiveHistory, mpWCAdaptiveMoments;
+    ref<Texture> mpWCChildEntry;
     ref<Buffer> mpWCIndirectLighting, mpWCIndirectSum;
     ref<Texture> mpWCHitT, mpWCSortKey, mpWCHitRay, mpWCContinuation, mpWCEntry, mpWCAlbedo, mpWCNormal, mpWCEmissive, mpWCDirect, mpWCLastRay, mpWCLastVertex;
     uint2 mWCPathDim = uint2(0);

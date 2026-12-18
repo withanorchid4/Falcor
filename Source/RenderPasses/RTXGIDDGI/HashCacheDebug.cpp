@@ -56,6 +56,7 @@ void RTXGIDDGI::updateHashCacheDebug(RenderContext* context, const RenderData& d
         desc.addShaderLibrary("RenderPasses/RTXGIDDGI/WorldCacheDenseEvaluate.cs.slang").csEntry("hashCacheDebug");
         desc.addTypeConformances(mpScene->getTypeConformances());
         auto defines = mpScene->getSceneDefines();
+        defines.add("WC_ADAPTIVE", useAdaptiveLOD(mOptions) ? "1" : "0");
         defines.add("DENSE_CACHE", mOptions.sharc ? "1" : "0");
         defines.add("DENSE_SHARC_COMPACT", mOptions.sharcCompact ? "1" : "0");
         defines.add("USE_ANALYTIC_LIGHTS", "0");

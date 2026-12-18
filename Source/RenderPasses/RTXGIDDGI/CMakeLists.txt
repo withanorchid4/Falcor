@@ -35,6 +35,7 @@ target_sources(RTXGIDDGI PRIVATE
     WorldCacheDenseEvaluate.cs.slang
     LumenWorldCache.cpp
     LumenWorldCache.slang
+    WorldCacheAdaptive.slangh
     LumenWorldCache.cs.slang
     LumenWorldCacheScene.cs.slang
     WorldCacheSky.cs.slang

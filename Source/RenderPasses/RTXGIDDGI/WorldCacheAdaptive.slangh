@@ -1,0 +1,21 @@
+// The lower 32 bits remain the original distance-LOD key, including the normal bin.
+// Refine inside that cell, even at LOD 0, without extending the 8-bit clipmap window.
+// Light and normal tests may choose different depths within a clipmap.
+// The high word holds a depth-prefixed child address (zero for a parent)
+// and eight metadata bits. Resolve can change the flags without rehashing.
+// Only a marked parent costs a second hash lookup in final gather.
+static const uint kWCDepthMask = 7u;
+static const uint kWCMixed = 8u;
+static const uint kWCReady = 16u;       // Enough child history for continuation rays.
+static const uint kWCUnready = 1u << 31; // Path-local marker, never part of a hash key.
+static const uint kWCChildMask = 0x00ffffffu;
+uint wcSubcell(float3 p, float width, uint levels)
+{
+    uint size = 1u << levels;
+    uint3 local = min(uint3(floor(frac((p + .0001f) / width) * float(size))), size - 1u);
+    return (1u << (3u * levels)) + local.x + (local.y << levels) + (local.z << (2u * levels));
+}
+uint wcAdaptiveHashInput(uint base, uint subcell)
+{
+    return base ^ (subcell * 0x9e3779b9u);
+}

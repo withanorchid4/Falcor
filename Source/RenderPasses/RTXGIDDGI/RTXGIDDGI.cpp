@@ -198,6 +198,7 @@ Properties RTXGIDDGI::getProperties() const
     p["comparisonLighting"] = mOptions.comparisonLighting;
     p["gatherLightingMode"] = std::string(gatherLightingModeName());
     p["kajiyaRTDGIAO"] = mOptions.kajiyaRTDGIAO;
+    p["kajiyaRTDGITemporalPermutations"] = mOptions.kajiyaRTDGITemporalPermutations;
     p["lumenScreenProbeAO"] = mOptions.lumenScreenProbeAO;
     p["lumenScreenProbeStochasticInterpolation"] = mOptions.lumenScreenProbeStochasticInterpolation;
     p["lumenScreenProbeReconstructionJitter"] = mOptions.lumenScreenProbeReconstructionJitter;
@@ -328,6 +329,7 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         else if (name == "kajiyaRTDGI") { next.kajiyaRTDGI = value; if (next.kajiyaRTDGI) { next.screenProbeGather = false; next.lumenScreenProbeGather = false; } }
         else if (name == "finalGatherMode") {} // Parsed before iteration; dictionary order is unspecified.
         else if (name == "kajiyaRTDGIAO") next.kajiyaRTDGIAO = value;
+        else if (name == "kajiyaRTDGITemporalPermutations") next.kajiyaRTDGITemporalPermutations = value;
         else if (name == "lumenScreenProbeAO") next.lumenScreenProbeAO = value;
         else if (name == "comparisonLighting") next.comparisonLighting = value;
         else if (name == "gatherRayStats") next.gatherRayStats = value;
@@ -565,6 +567,11 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         if (fixedDepthGather()) mResetPending = mReallocate = mWorldCacheReset = mKjReset = true;
     }
     if (next.kajiyaRTDGIAO != mOptions.kajiyaRTDGIAO) mKajiyaRTDGI.reset = true;
+    if (next.kajiyaRTDGITemporalPermutations != mOptions.kajiyaRTDGITemporalPermutations)
+    {
+        mKajiyaRTDGI.reset = true;
+        if (next.kajiyaRTDGI) { ++mGatherMethodEpoch; mOptionsChanged = true; }
+    }
     if (next.lumenScreenProbeAO != mOptions.lumenScreenProbeAO) mLumenScreenProbe.reset = true;
     FALCOR_CHECK(next.lumenScreenProbeTemporalMaxFrames >= 1u && next.lumenScreenProbeTemporalMaxFrames <= 64u,
         "Lumen Screen Probe temporal history must be between 1 and 64 frames.");
@@ -1338,6 +1345,7 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     if (mOptions.kajiyaRTDGI)
     {
         bindKajiyaRTDGI(root);
+        if (data.getTexture("restirDebug")) root["gRestirDebug"] = data.getTexture("restirDebug");
         if (data.getTexture("rtdgiOcclusion")) root["gKrtOcclusion"] = mOptions.kajiyaRTDGIAO ? data.getTexture("rtdgiOcclusion") : ref<Texture>();
         if (data.getTexture("mvec")) root["gMotionVectors"] = data.getTexture("mvec");
     }
@@ -1795,6 +1803,12 @@ ref<Texture> RTXGIDDGI::getGatherDiagnosticTexture(const std::string& name) cons
     if (name == "krtCandidateHit") return k.candidateHit;
     if (name == "krtHalfNormal") return k.halfNormal;
     if (name == "krtPackedNormal") return k.packedNormal;
+    if (name == "krtTemporalReservoir") return k.reservoir[k.ping ^ 1u];
+    if (name == "krtSpatialReservoir0") return k.spatialSamples[0];
+    if (name == "krtSpatialReservoir1") return k.spatialSamples[1];
+    if (name == "krtTemporalRadiance") return k.radiance[k.ping ^ 1u];
+    if (name == "krtPackedTemporal") return k.packedTemporal;
+    if (name == "krtFullDepth") return k.depth[k.ping ^ 1u];
     if (name == "krtAO") return k.aoFinal;
     if (name == "lspResolved") return l.resolved;
     if (name == "lspTemporalFiltered") return l.lighting[l.ping ^ 1u];
@@ -1810,6 +1824,7 @@ Properties RTXGIDDGI::getStats() const
     stats["comparisonLighting"] = fixedDepthGather();
     stats["gatherLightingMode"] = std::string(gatherLightingModeName());
     stats["kajiyaRTDGIAO"] = mOptions.kajiyaRTDGIAO;
+    stats["kajiyaRTDGITemporalPermutations"] = mOptions.kajiyaRTDGITemporalPermutations;
     stats["lumenScreenProbeAO"] = mOptions.lumenScreenProbeAO;
     stats["lumenScreenProbeFrame"] = mLumenScreenProbe.frame;
     stats["lumenScreenProbeScreenHistoryValid"] = mLumenScreenProbe.screenHistoryValid;
@@ -2146,6 +2161,9 @@ bool RTXGIDDGI::renderFinalGatherModeUI(Gui::Widgets& gather, Properties& proper
     {
         bool ao = mOptions.kajiyaRTDGIAO;
         if (gather.checkbox("Ambient occlusion (screen space)", ao)) properties["kajiyaRTDGIAO"] = ao;
+        bool permutations = mOptions.kajiyaRTDGITemporalPermutations;
+        if (gather.checkbox("Temporal neighbor reuse", permutations)) properties["kajiyaRTDGITemporalPermutations"] = permutations;
+        gather.tooltip("Kajiya's original permutation reuse. Disable to use only reprojected center history: can reduce darkening, but may increase noise.");
     }
     if (mode == uint32_t(FinalGatherMode::KajiyaRTDGI))
         gather.text("RTDGI resolves and accumulates internally. Traditional preferences are retained.");

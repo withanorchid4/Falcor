@@ -8,6 +8,15 @@ This is an **experimental original-style port**, not a bit-identical native rend
 
 ## Native structural rewrite checklist
 
+The Final Gather UI exposes **Temporal neighbor reuse** as
+`kajiyaRTDGITemporalPermutations` (default `true`). This maps the native
+`RESTIR_TEMPORAL_USE_PERMUTATIONS` setting: enabled uses up to five historical
+streams, disabled retains only the reprojected center stream. Candidate tracing,
+path validation, both spatial passes and Resolve remain active. Changing it clears
+RTDGI history and advances the gather epoch without restarting the shared cache.
+Disabling can reduce energy loss from cross-pixel temporal reuse, but can increase
+noise; it is an optional quality tradeoff, not a claim of an unbiased estimator.
+
 Pinned source of truth: `build/kajiya-reference-9fdec0f/crates/lib/kajiya/src/renderers/{rtdgi,ssgi,reprojection,half_res}.rs` and their active shaders. The checked items record implemented structural/native policies and reviewed source counterparts, not bit-identical image equivalence or all-material fidelity.
 
 - [x] Replace materialized six-buffer reservoirs with native typed image SoA, uint payload indirection, packed temporal payload, and two RG32Uint spatial outputs. Preserve actual RGBA16Float temporal hit-normal allocation (the apparent UNORM descriptor is discarded by `temporal_tex_desc`).

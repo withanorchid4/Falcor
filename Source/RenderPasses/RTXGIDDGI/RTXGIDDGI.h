@@ -136,6 +136,7 @@ private:
         bool screenProbeGather = false; // Uniform + adaptive screen probes, 64 rays, external accumulation.
         bool lumenScreenProbeGather = false;
         bool kajiyaRTDGIAO = true; // Optional screen-space horizon AO.
+        bool kajiyaRTDGITemporalPermutations = true; // Native optional neighbor-history reuse.
         bool lumenScreenProbeAO = true; // Optional hardware short-range AO.
         bool lumenScreenProbeStochasticInterpolation = true;
         bool lumenScreenProbeReconstructionJitter = true;

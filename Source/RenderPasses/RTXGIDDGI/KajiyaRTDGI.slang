@@ -21,6 +21,9 @@
 // This remains an in-progress port; see the explicit outstanding parity checklist.
 // See docs/KajiyaRTDGI.md for the precise fidelity boundary and unsupported inputs.
 #if KAJIYA_RTDGI
+#if OUTPUT_RESTIR_DEBUG
+RWTexture2D<float4> gRestirDebug;
+#endif
 #if RESTIR_MOTION && !RESTIR_GATHER
 Texture2D<float2> gMotionVectors;
 #endif
@@ -32,6 +35,7 @@ cbuffer KajiyaRTDGICB
     uint gKrtPass;
     bool gKrtValid;
     bool gKrtAOEnabled;
+    bool gKrtTemporalPermutations;
     float4x4 gKrtViewProj;
     float4x4 gKrtPreviousViewProj;
     float4x4 gKrtPreviousView;
@@ -584,7 +588,8 @@ void kjRtdgiTemporal(uint2 dispatchPixel : SV_DispatchThreadID)
     float rawInvalidity=gKrtInvalidityOut[c].y;
     const int2 offsets[4]={int2(-1,-1),int2(1,1),int2(-1,1),int2(1,-1)};
     const uint2 xors[4]={uint2(3,3),uint2(2,1),uint2(1,2),uint2(3,3)};
-    if(gKrtValid) for(uint i=0;i<5u && count<25.f;++i)
+    uint historySamples=gKrtTemporalPermutations?5u:1u;
+    if(gKrtValid) for(uint i=0;i<historySamples && count<25.f;++i)
     {
         int2 offset=i==0u?int2(0):offsets[gKrtFrame&3u]+offsets[(i+(gKrtFrame^1u))&3u];
         if(i>0u && all(offset==0)) continue;
@@ -783,6 +788,11 @@ void kjRtdgiResolve(uint2 dispatchPixel : SV_DispatchThreadID)
         farWeight+=w;
     }
     gKrtResolved[p]=float4(nearSum/max(1e-20f,nearWeight)+farSum/max(1e-20f,farWeight),1.f);
+#if OUTPUT_RESTIR_DEBUG
+    float3 diagnosticAlbedo=krtUnpackColor(asuint(gKrtPackedNormal[p].x))*gIntensity;
+    gRestirDebug[p]=float4(krtLum(nearSum/max(1e-20f,nearWeight)*diagnosticAlbedo),
+        krtLum(farSum/max(1e-20f,farWeight)*diagnosticAlbedo),nearWeight,farWeight);
+#endif
 }
 float3 krtWorking(float3 rgb)
 {

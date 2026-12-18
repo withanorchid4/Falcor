@@ -84,6 +84,7 @@ void RTXGIDDGI::bindKajiyaRTDGI(const ShaderVar& root)
     auto cb = root["KajiyaRTDGICB"];
     cb["gKrtDim"] = k.dim; cb["gKrtHalfDim"] = (k.dim + uint2(1)) / 2u;
     cb["gKrtAOEnabled"] = mOptions.kajiyaRTDGIAO;
+    cb["gKrtTemporalPermutations"] = mOptions.kajiyaRTDGITemporalPermutations;
     cb["gKrtFrame"] = k.frame; cb["gKrtValid"] = k.valid; cb["gKrtPass"] = k.pass;
     cb["gKrtViewProj"] = mpScene->getCamera()->getViewProjMatrix();
     cb["gKrtPreviousViewProj"] = k.previousViewProj;

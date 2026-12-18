@@ -1,0 +1,4 @@
+"""Wig42 Wooden Staircase, CC BY 3.0; see ResearchScenes attribution."""
+from pathlib import Path
+import runpy
+runpy.run_path(str(Path(__file__).with_name('research_scene.py')))['build_scene'](sceneBuilder, 'staircase')

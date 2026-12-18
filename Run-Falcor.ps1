@@ -42,6 +42,9 @@ if (-not $PSBoundParameters.ContainsKey('Scene')) {
     [void]$sceneBox.Items.Add('SponzaLambert')
     [void]$sceneBox.Items.Add('EmeraldSquare')
     [void]$sceneBox.Items.Add('EmeraldSquareLambert')
+    [void]$sceneBox.Items.Add('BreakfastRoom')
+    [void]$sceneBox.Items.Add('WhiteRoom')
+    [void]$sceneBox.Items.Add('WoodenStaircase')
     $sceneBox.SelectedItem = 'Bistro'
     $sceneBox.Location = New-Object System.Drawing.Point(110, 20)
     $sceneBox.Size = New-Object System.Drawing.Size(240, 28)
@@ -99,7 +102,7 @@ if (-not $PSBoundParameters.ContainsKey('Scene')) {
     $Renderer = [string]$rendererBox.SelectedItem
 }
 
-$availableScenes = @('Room', 'Cornell', 'CornellLambert', 'Arcade', 'Bistro', 'Sponza', 'SponzaLambert', 'EmeraldSquare', 'EmeraldSquareLambert')
+$availableScenes = @('Room', 'Cornell', 'CornellLambert', 'Arcade', 'Bistro', 'Sponza', 'SponzaLambert', 'EmeraldSquare', 'EmeraldSquareLambert', 'BreakfastRoom', 'WhiteRoom', 'WoodenStaircase')
 if ($Scene -notin $availableScenes) {
     throw "Unknown scene '$Scene'. Available scenes: $($availableScenes -join ', ')."
 }
@@ -152,6 +155,9 @@ $scenes = @{
     SponzaLambert = 'F:\scripts\scenes\SponzaLambert.pyscene'
     EmeraldSquare = 'F:\scripts\scenes\EmeraldSquare.pyscene'
     EmeraldSquareLambert = 'F:\scripts\scenes\EmeraldSquareLambert.pyscene'
+    BreakfastRoom = 'F:\scripts\scenes\BreakfastRoom.pyscene'
+    WhiteRoom = 'F:\scripts\scenes\WhiteRoom.pyscene'
+    WoodenStaircase = 'F:\scripts\scenes\WoodenStaircase.pyscene'
 }
 $env:FALCOR_MEDIA_FOLDERS = 'F:\media'
 $env:FALCOR_SCENE_FOLDER = 'F:\media'

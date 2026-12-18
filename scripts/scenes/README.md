@@ -35,3 +35,35 @@ Cornell 的 DDGI 预设为 9×9×9、中心 `(0,1,0)`、间距 0.3。Normal/View
 几何、默认相机、方向光输入及探针网格已对齐。Falcor 仍使用自己的材质、RTXDI/NRD 和显示流程，没有复制官方示例的错误 sRGB 转换，也没有加入其 RTAO。点光源沿用 Falcor 的距离平方反比衰减；官方示例还带半径窗口和近距离钳制，相同数值不保证点光源照度完全相同。DDGI 的最小 relocation 距离和部分阈值也仍沿用当前接入实现。
 
 自动验证脚本：`tests/ddgi/cornell_lighting.py`，检查脚本：`tests/ddgi/check_cornell_lighting.py`。覆盖方向光、点光源、全部关闭、运行时开灯并改变位置与颜色。
+
+## 新增室内场景
+
+启动列表已移除 GI Room，其余原有场景保留。新增三个入口：
+
+| 启动名称 | 场景 | 原作者 | 照明 |
+|---|---|---|---|
+| BreakfastRoom | 早餐厅 | Wig42 | 来源天空环境贴图与方向光 |
+| WhiteRoom | 白色客厅 | Jay-Artist | 来源面光源几何 |
+| WoodenStaircase | 木楼梯 | Wig42 | 来源面光源几何 |
+
+模型来自 [glTF Research Scenes](https://github.com/ErfanMo77/gltf-research-scenes/tree/575161c31352adb0032801ac8d29d8169425ff60)，
+固定在 v1.3.0 对应提交，原始模型来自 [Benedikt Bitterli Rendering Resources](https://benedikt-bitterli.me/resources/)。
+三个场景均采用 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) 授权；原作者授权文本、转换说明和环境图授权随资产保存在 `media/ResearchScenes/`。
+下载约 103 MiB，由 `scripts/scene-assets.json` 固定文件大小和 SHA-256；大型二进制通过 GitHub LFS 内容地址下载。
+
+在仓库根目录运行 `./Download-SceneAssets.ps1 -Scene BreakfastRoom` 可重新下载；
+另两个名称为 `WhiteRoom` 和 `WoodenStaircase`。加 `-VerifyOnly` 仅检查完整性。
+下载资产不进入 Git，启动入口直接选择对应名称即可。
+
+使用来源相机与 core glTF 材质近似，通过 extended 元数据恢复自发光强度、玻璃透射率和 IOR，
+并补入 core 版本省略的方向光和环境贴图。没有完整移植来源渲染器的材质模型，
+例如 clearcoat 与光谱材质仍采用 core 版本的近似。不同 FG/PT 共享同一份 Falcor 场景输入。
+默认未做 Lambert 材质替换；如用于漫反射算法的定量比较，需要另行统一材质和实验配置。
+
+Falcor 的 Assimp 导入器不读取嵌入式纹理；场景入口首次加载时会将纹理解包，
+在 `build/scene-import/` 生成外部纹理版 glTF 缓存，保留下载的原始文件。
+
+2026-12-11 验证：三个场景分别在 Lumen Screen Probe Gather 和 Kajiya RTDGI 下
+以 320×180 渲染 32 帧，6 组图像均为有效数值且包含非零间接光；36 张外部纹理解码通过。
+全部下载文件的 SHA-256 校验通过。记录在 `build/research-scenes-20261211-checked.json`。
+这是加载与出图检查，本轮没有计算 PT 参考或比较算法质量、性能。

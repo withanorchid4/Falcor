@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('All', 'Sponza', 'EmeraldSquare')][string]$Scene = 'All',
+    [ValidateSet('All', 'Sponza', 'EmeraldSquare', 'BreakfastRoom', 'WhiteRoom', 'WoodenStaircase')][string]$Scene = 'All',
     [string]$EmeraldArchive = '',
     [switch]$VerifyOnly
 )

@@ -2250,5 +2250,149 @@
         "sha256": "d71d2c5451f498adf90dc3e8c7b94bab419b644d0ed83ae7c870db45a3f543b1"
       }
     ]
+  },
+  "BreakfastRoom": {
+    "directory": "ResearchScenes/breakfast-room",
+    "source": "https://github.com/ErfanMo77/gltf-research-scenes/tree/575161c31352adb0032801ac8d29d8169425ff60/scenes/breakfast-room",
+    "author": "Wig42",
+    "license": "CC BY 3.0",
+    "files": [
+      {
+        "path": "gltf/breakfast_room.bin",
+        "size": 12351464,
+        "sha256": "0342fd665ad6155403a982ae6b1c4cc5a03175b2a5ed0d93015263874a915016",
+        "url": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/breakfast-room/gltf/breakfast_room.bin"
+      },
+      {
+        "path": "gltf/breakfast_room_core.gltf",
+        "size": 92828,
+        "sha256": "958979693a2244a14e448f5a8ff6848eeb8f0657bea9f4938b16cfd330a5e052",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/breakfast-room/gltf/breakfast_room_core.gltf"
+      },
+      {
+        "path": "gltf/breakfast_room_environment.hdr",
+        "size": 406981,
+        "sha256": "c5158df5b09a5b84ca7689dfe205f53ad84f7c3830310c7a6189b32372783a57",
+        "url": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/breakfast-room/gltf/breakfast_room_environment.hdr"
+      },
+      {
+        "path": "gltf/breakfast_room_environment_LICENSE.txt",
+        "size": 716,
+        "sha256": "52c76fe2d93e67d2b009901f5ab15a6cd68dafcccf89e42f2c8878db8470c282",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/breakfast-room/gltf/breakfast_room_environment_LICENSE.txt"
+      },
+      {
+        "path": "gltf/breakfast_room_extended.gltf",
+        "size": 106129,
+        "sha256": "4f4e8f3b444ed62468629317bf66ddbf5b4a02242cbe489c097418afd3732e12",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/breakfast-room/gltf/breakfast_room_extended.gltf"
+      },
+      {
+        "path": "gltf/conversion.yaml",
+        "size": 11265,
+        "sha256": "5ffaf51b7b3a509d58ee5807e7e607fb7fbd57e47275365915053d448a4b1b6c",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/breakfast-room/gltf/conversion.yaml"
+      },
+      {
+        "path": "README.md",
+        "size": 1425,
+        "sha256": "5b5106a25569b0a2e105e223238166ba8f81df95fcdcb7bbdc9bfe2e83ef9c04",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/breakfast-room/README.md"
+      },
+      {
+        "path": "source/LICENSE.txt",
+        "size": 524,
+        "sha256": "a7888e9aad55be91be035834cee8b14db89dedbb7f897a2ded5f0aa2e394cc0f",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/breakfast-room/source/LICENSE.txt"
+      }
+    ]
+  },
+  "WhiteRoom": {
+    "directory": "ResearchScenes/living-room-2",
+    "source": "https://github.com/ErfanMo77/gltf-research-scenes/tree/575161c31352adb0032801ac8d29d8169425ff60/scenes/living-room-2",
+    "author": "Jay-Artist",
+    "license": "CC BY 3.0",
+    "files": [
+      {
+        "path": "gltf/conversion.yaml",
+        "size": 22449,
+        "sha256": "5a096456b7ab9cd4ea892d4beb3e4560a8dbd5513e9bfb2eea6ebbead9954f67",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/living-room-2/gltf/conversion.yaml"
+      },
+      {
+        "path": "gltf/living_room_2.bin",
+        "size": 37899284,
+        "sha256": "b69e22a0efb60011894ddd4ae794b1bc35a07401f4deb807143e8754d570abd3",
+        "url": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/living-room-2/gltf/living_room_2.bin"
+      },
+      {
+        "path": "gltf/living_room_2_core.gltf",
+        "size": 326548,
+        "sha256": "9e5851bcab366a8d61e93a52b2ed4ab14b85d7216014aafdf97ec43feb6ad6d1",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/living-room-2/gltf/living_room_2_core.gltf"
+      },
+      {
+        "path": "gltf/living_room_2_extended.gltf",
+        "size": 357554,
+        "sha256": "04133ddf24195ea51e9e001e4620436f025b5adaff8e3df61c76dae2fa6a5b8c",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/living-room-2/gltf/living_room_2_extended.gltf"
+      },
+      {
+        "path": "README.md",
+        "size": 1260,
+        "sha256": "6b5f5e37683bbc623a9bd4bbd5ea4163c4c9a2931162e003cb2428076c685bd8",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/living-room-2/README.md"
+      },
+      {
+        "path": "source/LICENSE.txt",
+        "size": 525,
+        "sha256": "641209464c7dbfc7da8cb2e3ea2bd923d93508739194eb5f8e5f444874a786ce",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/living-room-2/source/LICENSE.txt"
+      }
+    ]
+  },
+  "WoodenStaircase": {
+    "directory": "ResearchScenes/staircase",
+    "source": "https://github.com/ErfanMo77/gltf-research-scenes/tree/575161c31352adb0032801ac8d29d8169425ff60/scenes/staircase",
+    "author": "Wig42",
+    "license": "CC BY 3.0",
+    "files": [
+      {
+        "path": "gltf/conversion.yaml",
+        "size": 9574,
+        "sha256": "ee30622e50fb5da61e2c24ffa2f87f6787db9734926eca1d426760cf6396018c",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/staircase/gltf/conversion.yaml"
+      },
+      {
+        "path": "gltf/staircase.bin",
+        "size": 53545940,
+        "sha256": "eaf05c9724f6b250ff919514a9bccf5c2d436fc7d4ba660165d278aa3fe25988",
+        "url": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/staircase/gltf/staircase.bin"
+      },
+      {
+        "path": "gltf/staircase_core.gltf",
+        "size": 1150197,
+        "sha256": "fc15445488643059ea81f04564a835e53c4ce3a143a4437a206655a02fd84e97",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/staircase/gltf/staircase_core.gltf"
+      },
+      {
+        "path": "gltf/staircase_extended.gltf",
+        "size": 1163331,
+        "sha256": "7323a2133c44774fc52aa55ae50ada0bd2be17697bf53f10d0ca54a44004da37",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/staircase/gltf/staircase_extended.gltf"
+      },
+      {
+        "path": "README.md",
+        "size": 1071,
+        "sha256": "70a5a54e16401f2427830f2469e6a9b578904dd1c53e824d099aed8cbb4827dd",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/staircase/README.md"
+      },
+      {
+        "path": "source/LICENSE.txt",
+        "size": 526,
+        "sha256": "6b58735b326433415b16f0f253c5b72f1ab4c2ec4e540f5c3082bb2080258631",
+        "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/575161c31352adb0032801ac8d29d8169425ff60/scenes/staircase/source/LICENSE.txt"
+      }
+    ]
   }
 }

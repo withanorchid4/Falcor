@@ -104,7 +104,7 @@ def install(name, spec, media, cache, archive_override=None, verify_only=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--scene', choices=['All', 'Sponza', 'EmeraldSquare'], default='All')
+    parser.add_argument('--scene', choices=['All', 'Sponza', 'EmeraldSquare', 'BreakfastRoom', 'WhiteRoom', 'WoodenStaircase'], default='All')
     parser.add_argument('--media-root', type=Path, default=ROOT / 'media')
     parser.add_argument('--cache-dir', type=Path, default=ROOT / 'build/downloads')
     parser.add_argument('--emerald-archive', type=Path, help='Use an already downloaded official ZIP')
@@ -116,7 +116,7 @@ def main():
     manifest = json.loads((ROOT / 'scripts/scene-assets.json').read_text(encoding='utf-8'))
     for name in manifest if args.scene == 'All' else [args.scene]:
         install(name, manifest[name], args.media_root, args.cache_dir, args.emerald_archive, args.verify_only)
-    print('Original and Lambert scene variants share these assets. Restart Run-Falcor after building Release.')
+    print('Scene assets are ready. Select the scene in Run-Falcor.ps1.')
 
 
 if __name__ == '__main__':

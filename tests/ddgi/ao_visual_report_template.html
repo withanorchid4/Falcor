@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RTDGI 与 Lumen Screen Probe Gather · AO 画面对比</title>
+<style>
+:root{color-scheme:light;--bg:#f4f3ef;--paper:#fff;--ink:#222c34;--muted:#667078;--line:#dedfd9;--accent:#245b53;--rtdgi:#497f71;--lumen:#527ab2}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:150px}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.75 "Segoe UI","Microsoft YaHei UI",sans-serif}button,a{-webkit-tap-highlight-color:transparent}button{font:inherit;cursor:pointer}a{color:var(--accent)}header,main,.controls-inner{max-width:1240px;margin:auto;padding:0 28px}.eyebrow{font-size:12px;letter-spacing:.13em;color:var(--accent);font-weight:650;margin:40px 0 12px}h1{font-size:clamp(27px,3.6vw,43px);line-height:1.28;letter-spacing:-.03em;font-weight:650;margin:0 0 18px}header .intro{max-width:850px;font-size:16px;color:var(--muted);margin:0 0 24px}.summary{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin-bottom:25px}.summary article{border-top:2px solid var(--line);padding-top:13px}.summary h2{font-size:16px;margin:0 0 6px}.summary p{color:var(--muted);font-size:14px;margin:0}.method{font-size:13px;color:var(--muted);margin:0 0 28px}.controls{position:sticky;top:0;z-index:10;background:rgba(244,243,239,.97);backdrop-filter:blur(12px);border-block:1px solid var(--line)}.controls-inner{padding-block:12px}.toolbar{display:flex;gap:20px;align-items:center;flex-wrap:wrap}.control-group{display:flex;align-items:center;gap:9px}.control-label{font-size:12px;color:var(--muted)}.segmented{display:flex;gap:2px;background:#e8e9e3;padding:3px;border-radius:7px}.segmented button{border:0;background:none;padding:5px 12px;font-size:13px;border-radius:5px;color:var(--muted)}.segmented button[aria-pressed=true]{background:white;color:var(--ink);box-shadow:0 1px 3px #0000000c}.segmented button:disabled{opacity:.4;cursor:default}.hint{margin:8px 0 0;font-size:12px;color:var(--muted)}nav{display:flex;gap:8px;overflow:auto;white-space:nowrap;padding-top:10px}nav a{font-size:12px;text-decoration:none;padding:3px 9px;border:1px solid var(--line);border-radius:20px}nav a:hover{background:white}.case{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:26px;margin:28px 0;overflow:hidden}.case-heading{display:flex;gap:15px;align-items:flex-start;margin-bottom:20px}.case-index{font-size:13px;font-variant-numeric:tabular-nums;color:var(--accent);padding:4px 9px;background:#edf2ee;border-radius:5px;margin-top:2px}.case h2{font-size:23px;line-height:1.4;margin:0 0 6px;font-weight:620}.case-heading p{margin:0;color:var(--muted);font-size:14px}.image-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.shot{margin:0;min-width:0;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:#141a1e}.shot figcaption{font-size:12px;padding:8px 12px;background:#f5f6f2;display:flex;gap:7px;align-items:center}.dot{width:7px;height:7px;border-radius:50%;display:inline-block}.dot.rtdgi{background:var(--rtdgi)}.dot.lumen{background:var(--lumen)}.image-button{display:block;border:0;padding:0;background:none;width:100%;line-height:0}.image-button img{display:block;width:100%;height:auto}.image-button:hover{filter:brightness(1.02)}.detail-heading{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:25px 0 11px}.detail-heading h3{font-size:15px;font-weight:600;margin:0}.detail-heading span{font-size:12px;color:var(--muted)}.crop-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.crop-grid figcaption{font-size:11px;line-height:1.5;padding:7px 9px;min-height:45px}.reading{display:grid;grid-template-columns:82px 1fr;gap:16px;margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}.reading-label{font-size:12px;color:var(--accent);font-weight:600;padding-top:4px}.reading ul{margin:0;padding-left:18px;font-size:14px;color:#46525a}.reading li+li{margin-top:5px}.method-card{margin:32px 0 42px;padding:22px 26px;border-left:3px solid var(--accent);background:#e9eee8}.method-card h2{font-size:19px;margin:0 0 9px}.method-card p{margin:7px 0;font-size:14px;color:#46564f}footer{max-width:1240px;margin:auto;padding:0 28px 35px;color:var(--muted);font-size:12px}.shot[hidden]{display:none!important}dialog{border:0;border-radius:9px;background:#151b20;color:white;width:min(96vw,1500px);max-height:95vh;padding:15px}dialog::backdrop{background:#081018d9}.dialog-head{display:flex;justify-content:space-between;gap:20px;align-items:center;padding-bottom:10px;font-size:13px}dialog button{background:#303b43;border:0;color:white;border-radius:5px;padding:5px 15px}dialog img{width:100%;height:auto;display:block;max-height:83vh;object-fit:contain}button:focus-visible,a:focus-visible{outline:3px solid #b99850;outline-offset:3px}.print-note{display:none}@media(max-width:750px){header,main,.controls-inner{padding-inline:15px}.eyebrow{margin-top:25px}.summary{grid-template-columns:1fr;gap:13px}.summary article{padding-top:10px}.case{padding:16px;margin-top:20px}.case h2{font-size:19px}.toolbar{gap:8px}.control-group{flex-wrap:wrap}.segmented button{padding:5px 9px}.crop-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.reading{grid-template-columns:1fr;gap:5px}.detail-heading{display:block}.case-heading{gap:10px}.case-index{padding:3px 6px}.main-grid{gap:9px}.shot figcaption{font-size:11px;padding:6px 8px;line-height:1.5;min-height:46px}.controls{position:relative}html{scroll-padding-top:12px}}@media print{.controls,dialog{display:none}.case{break-inside:avoid;box-shadow:none}.image-grid{gap:8px}.print-note{display:block}}
+body[data-layer="ao"] .crop-grid,body:not([data-state="all"]) .crop-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+</style>
+</head>
+<body data-layer="color" data-state="all">
+<header>
+<p class="eyebrow">FINAL GATHER / VISUAL STUDY · 2026.12.14</p>
+<h1>RTDGI 与 Lumen Screen Probe Gather<br>AO 画面对比</h1>
+<p class="intro">比较开启与关闭 AO 时的接触遮蔽、墙角层次和物体边缘。每个视角同时提供完整画面、仅间接光与 AO 可见度图，局部放大采用相同裁切位置。</p>
+<div class="summary">
+<article><h2>先看同一算法的开关</h2><p>先辨认 AO 带来的局部变化，再比较两种 FG 的最终观感。</p></article>
+<article><h2>把灰度图与主画面对照</h2><p>AO 图中黑色表示遮挡。RTDGI 用这个信号指导重建，Screen Probe 会将其合成到间接光中。</p></article>
+<article><h2>重点观察接触处</h2><p>柱脚、踢脚线、桌椅与地面的交界，能更清楚地呈现遮蔽范围与轮廓贴合程度。</p></article>
+</div>
+<p class="method">统一使用 LumenWorldCache 与 Shared cache lighting。同一视角固定相机、材质、光照和缓存；在历史稳定后对静态帧取平均。AO 保留各自默认设置，灰度图使用同一显示范围。各对照共用曝光与显示变换，仅间接光层单独统一增强显示。早餐厅采用仅方向光配置，其余场景保留默认照明。</p>
+</header>
+<div class="controls"><div class="controls-inner">
+ <div class="toolbar">
+  <div class="control-group"><span class="control-label">显示内容</span><div class="segmented" id="layers"><button data-layer="color" aria-pressed="true">完整画面</button><button data-layer="indirect" aria-pressed="false">仅间接光</button><button data-layer="ao" aria-pressed="false">AO 可见度</button></div></div>
+  <div class="control-group"><span class="control-label">AO 状态</span><div class="segmented" id="states"><button data-state="all" aria-pressed="true">开关对照</button><button data-state="off" aria-pressed="false">只看关闭</button><button data-state="on" aria-pressed="false">只看开启</button></div></div>
+ </div>
+ <p class="hint" id="hint">点击任意图片可放大。各图标签标明算法与 AO 状态。</p>
+ <nav aria-label="场景与视角">__NAV__</nav>
+</div></div>
+<main>
+__SECTIONS__
+<section class="method-card"><h2>观察归纳</h2>
+<p>接触轮廓在两种 AO 图中都比较清楚。部分墙角和家具底边的 RTDGI 灰度暗带较宽，主画面的开关变化却很轻。Screen Probe 的局部压暗更容易在浅色家具底边和踏步接缝处辨认。</p>
+<p>RTDGI 的 AO 参与近场与远场混合、空间复用及滤波。因此灰度图中较深的遮挡，可能只改变局部光照分配，主画面中的变化较轻。</p>
+<p>Lumen Screen Probe Gather 使用独立的屏幕空间短程 AO，在间接光重建后加入经过多次反弹近似修正的遮蔽。接触处的暗化更直接，遮蔽范围与边缘是否贴合也更容易观察。</p>
+<p>本页观察静止视角下的 AO 观感。主画面的直接光与自发光保留原有计算，因此仅间接光层更容易显示 AO 带来的变化。</p>
+</section>
+</main>
+<footer>场景：SponzaLambert、White Room、Wooden Staircase、Breakfast Room。来源与授权见<a href="../scripts/scenes/README.md">场景说明</a>。所有图片均由本地 Falcor 实际渲染；显示采用共享曝光、Reinhard 映射与 sRGB 编码。</footer>
+<dialog id="viewer"><div class="dialog-head"><span id="viewer-label"></span><button id="close-viewer" aria-label="关闭放大图片">关闭 / Esc</button></div><img id="viewer-image" alt=""></dialog>
+<script>
+(()=>{'use strict';let layer='color',state='all';const layerButtons=[...document.querySelectorAll('#layers [data-layer]')],stateButtons=[...document.querySelectorAll('#states [data-state]')];
+function update(){document.body.dataset.layer=layer;document.body.dataset.state=state;layerButtons.forEach(b=>b.setAttribute('aria-pressed',b.dataset.layer===layer));stateButtons.forEach(b=>{b.setAttribute('aria-pressed',b.dataset.state===(layer==='ao'?'on':state));b.disabled=layer==='ao'});document.querySelectorAll('.shot').forEach(figure=>{const image=figure.querySelector('img');figure.hidden=layer==='ao'?figure.dataset.state==='off':state!=='all'&&figure.dataset.state!==state;if(!figure.hidden)image.src=image.dataset.prefix+'-'+layer+image.dataset.suffix+'.png'});document.getElementById('hint').textContent=layer==='ao'?'开启 AO 后的可见度：黑色表示遮挡，白色表示无遮挡。两种算法使用不同的 AO 信号与合成方式。':layer==='indirect'?'仅显示间接光，各对照共用增强曝光。点击图片可放大。':'点击任意图片可放大。各图标签标明算法与 AO 状态。'}
+layerButtons.forEach(b=>b.addEventListener('click',()=>{layer=b.dataset.layer;update()}));stateButtons.forEach(b=>b.addEventListener('click',()=>{state=b.dataset.state;update()}));
+const viewer=document.getElementById('viewer'),large=document.getElementById('viewer-image');document.querySelectorAll('.image-button').forEach(button=>button.addEventListener('click',()=>{const image=button.querySelector('img');large.src=image.src;large.alt=image.alt;document.getElementById('viewer-label').textContent=image.alt;viewer.showModal()}));document.getElementById('close-viewer').addEventListener('click',()=>viewer.close());viewer.addEventListener('click',event=>{if(event.target===viewer)viewer.close()});window.__aoReport={setLayer:value=>{layer=value;update()},setState:value=>{state=value;update()}};
+})();
+</script>
+</body></html>

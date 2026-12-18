@@ -4,7 +4,13 @@
 #define FALCOR_SHARC_CACHE
 #include "CommonScaleDiagnostics.slangh"
 #define SHARC_MATERIAL_DEMODULATION 1
+// The SDK propagates this field to previous vertices (also on resampling)
+// without depositing it in the current voxel. Queries add local light in FG.
+#if SHARC_UPDATE && defined(CACHE_INDIRECT_ONLY) && CACHE_INDIRECT_ONLY
+#define SHARC_SEPARATE_EMISSIVE 1
+#else
 #define SHARC_SEPARATE_EMISSIVE 0
+#endif
 #define SHARC_ENABLE_RESPONSIVE_LIGHTING 0
 #define SHARC_ENABLE_GLSL 0
 #include "SHARC/SharcCommon.h"
@@ -45,6 +51,9 @@ SharcHitData sharcHit(float3 p, float3 n, float3 diffuseAlbedo)
 {
     SharcHitData h;
     h.positionWorld = p; h.normalWorld = n;
+#if SHARC_SEPARATE_EMISSIVE
+    h.emissive = float3(0.f);
+#endif
     // RTXGI sample demodulation for Lambert (specular F0=0):
     // max(diffuse,.05) + max(F0,.02)*luma(F0+(1-F0)/21).
     h.materialDemodulation = max(diffuseAlbedo, .05f) + .02f / 21.f;

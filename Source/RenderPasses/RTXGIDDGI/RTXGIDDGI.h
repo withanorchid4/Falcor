@@ -102,6 +102,8 @@ private:
         bool update = true;
         bool enableGI = true;
         bool worldCache = false;
+        bool cacheIndirectOnly = false; // WC/SHaRC: shade local emission and direct light at the FG hit.
+        float worldCacheNearHitCells = 0.f; // Full WC only: locally shade hits within N finest cells.
         bool amdGI12 = false; // Native AMD GI-1.2 updater and screen-probe interpolation.
         bool amdGI12NativeGather = true; // False explicitly selects shared FG comparison.
         bool amdGI12Resampling = false, amdGI12Multibounce = true, amdGI12Feedback = false;
@@ -189,6 +191,11 @@ private:
         uint32_t wrcCellsLod = 0; // 0 shows every occupied LOD.
         float wrcCellsOpacity = 0.65f;
     } mOptions;
+    static bool useNearHitLighting(const Options& o)
+    {
+        return o.worldCache && !o.sharc && !o.kajiya && !o.amdGI12 && o.commonCacheGather &&
+            !o.cacheIndirectOnly && o.worldCacheNearHitCells > 0.f && o.gatherLightingMode != GatherLightingMode::FixedDepth;
+    }
     bool renderFinalGatherModeUI(Gui::Widgets& gather, Properties& properties);
     struct RayProgram
     {
@@ -306,6 +313,7 @@ private:
     ref<ComputePass> createWorldCacheScenePass(const char* entry);
     void bindWorldCacheScenePass(RenderContext* context, const ref<ComputePass>& pass, const RenderData& data);
     ref<Buffer> mpWCState, mpWCKeys, mpWCLighting, mpWCAccumulation, mpWCStats;
+    ref<Buffer> mpWCIndirectLighting, mpWCIndirectSum;
     ref<Texture> mpWCHitT, mpWCSortKey, mpWCHitRay, mpWCContinuation, mpWCEntry, mpWCAlbedo, mpWCNormal, mpWCEmissive, mpWCDirect, mpWCLastRay, mpWCLastVertex;
     uint2 mWCPathDim = uint2(0);
     uint32_t mWCMaxVertices = 0, mWCDownsample = 8;

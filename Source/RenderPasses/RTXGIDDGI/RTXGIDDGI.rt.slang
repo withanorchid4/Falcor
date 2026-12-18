@@ -91,6 +91,9 @@ void amdGI12Count(uint slot)
 #if KAJIYA_CACHE
 #include "KajiyaCache.slang"
 #endif
+#ifndef CACHE_INDIRECT_ONLY
+#define CACHE_INDIRECT_ONLY 0
+#endif
 #ifndef SHARC_CACHE
 #define SHARC_CACHE 0
 #endif

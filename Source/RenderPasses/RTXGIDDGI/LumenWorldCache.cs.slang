@@ -1,4 +1,7 @@
 #include "LumenWorldCache.slang"
+#ifndef CACHE_INDIRECT_ONLY
+#define CACHE_INDIRECT_ONLY 0
+#endif
 int3 wcCellOffset(uint key, uint3 origin)
 {
     int3 offset = int3((wcCell(key) - origin) & 255u);
@@ -59,6 +62,12 @@ void resolve(uint3 id : SV_DispatchThreadID)
         if (history > 1u) lighting = lerp(lighting, wcLoadLighting(historySlot), 1.f - 1.f/float(history));
         float random = float(wcPCG2D16(uint2(slot, gWCFrame)).x) / 65536.f;
         gWCLighting[slot] = float4(wcQuantize(lighting * gWCCachePreExposure, random), 0.f);
+#if WC_NEAR_HIT
+        // Share the key, sample count and history with the full radiance.
+        float3 indirect = float3(gWCIndirectSum[slot]) / (float(sum.w) * 1000.f * gWCViewPreExposure);
+        if (history > 1u) indirect = lerp(indirect, gWCIndirectLighting[historySlot].rgb / gWCCachePreExposure, 1.f - 1.f/float(history));
+        gWCIndirectLighting[slot] = float4(wcQuantize(indirect * gWCCachePreExposure, random), 0.f);
+#endif
     }
     unused = sum.w > 0u ? 0u : min(unused + 1u, 255u);
     if (outOfRange || unused >= gWCMaxAge)
@@ -66,6 +75,9 @@ void resolve(uint3 id : SV_DispatchThreadID)
         gWCKeys[slot] = 0u;
         gWCState[slot] = 0u;
         gWCLighting[slot] = float4(0.f);
+#if WC_NEAR_HIT
+        gWCIndirectLighting[slot] = float4(0.f);
+#endif
     }
     else
     {
@@ -75,6 +87,9 @@ void resolve(uint3 id : SV_DispatchThreadID)
 #endif
     }
     if (sum.w > 0u) gWCAccumulation[slot] = uint4(0u);
+#if WC_NEAR_HIT
+    if (sum.w > 0u) gWCIndirectSum[slot] = uint3(0u);
+#endif
 }
 [numthreads(8, 8, 1)]
 void backprop(uint3 id : SV_DispatchThreadID)
@@ -95,14 +110,30 @@ void backprop(uint3 id : SV_DispatchThreadID)
             {
                 incoming = float3(0.f);
                 uint nextEntry = gWCEntry[next];
+#if CACHE_INDIRECT_ONLY
+                // Direct at the next vertex is indirect here, even on a cache miss.
+                incoming = gWCDirect[next];
+                if (nextEntry != WC_INVALID) incoming += wcLoadLighting(nextEntry) * gWCViewPreExposure;
+#else
                 if (nextEntry != WC_INVALID)
                 {
                     incoming = wcLoadLighting(nextEntry) * gWCViewPreExposure;
                     if (!any(incoming > 0.f)) incoming = gWCDirect[next];
                 }
+#endif
             }
         }
-        float3 sample = wcClampRadiance(gWCDirect[coord]) + gWCAlbedo[coord] * wcClampRadiance(incoming);
+        float3 sample = gWCAlbedo[coord] * wcClampRadiance(incoming);
+#if WC_NEAR_HIT
+        // Save the indirect component before adding this vertex's local lighting.
+        uint3 q = uint3(max(sample * 1000.f + .5f, float3(0.f)));
+        if (q.x != 0u) InterlockedAdd(gWCIndirectSum[entry].x, q.x);
+        if (q.y != 0u) InterlockedAdd(gWCIndirectSum[entry].y, q.y);
+        if (q.z != 0u) InterlockedAdd(gWCIndirectSum[entry].z, q.z);
+#endif
+#if !CACHE_INDIRECT_ONLY
+        sample += wcClampRadiance(gWCDirect[coord]);
+#endif
         wcAccumulate(entry, sample, 1u);
     }
 }

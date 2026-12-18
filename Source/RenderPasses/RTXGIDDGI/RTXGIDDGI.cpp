@@ -92,6 +92,8 @@ Properties RTXGIDDGI::getProperties() const
 {
     Properties p;
     p["worldCache"] = mOptions.worldCache;
+    p["cacheIndirectOnly"] = mOptions.cacheIndirectOnly;
+    p["worldCacheNearHitCells"] = mOptions.worldCacheNearHitCells;
     p["sharc"] = mOptions.sharc;
     p["amdGI12"] = mOptions.amdGI12;
     p["amdGI12NativeGather"] = mOptions.amdGI12NativeGather;
@@ -241,6 +243,8 @@ void RTXGIDDGI::setProperties(const Properties& properties)
     for (const auto& [name, value] : properties)
     {
         if (name == "gatherLightingMode") continue; // Parsed after algorithm selection; independent of dictionary order.
+        if (name == "cacheIndirectOnly") { next.cacheIndirectOnly = value; continue; }
+        if (name == "worldCacheNearHitCells") { next.worldCacheNearHitCells = value; continue; }
         if (name == "kajiyaSamplesPerFrame") { next.kajiyaSamplesPerFrame = value; continue; }
         if (name == "kajiyaValidationSamplesPerFrame") { next.kajiyaValidationSamplesPerFrame = value; continue; }
         // Keep the long legacy else-if chain below MSVC's nesting limit.
@@ -523,6 +527,29 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         mAmdGI12.reset = true;
     }
     if (next.sharc) next.worldCache = true;
+    FALCOR_CHECK(std::isfinite(next.worldCacheNearHitCells) && next.worldCacheNearHitCells >= 0.f &&
+        next.worldCacheNearHitCells <= 256.f, "World Cache near hit distance must be in [0, 256] finest cells.");
+    if (useNearHitLighting(next) != useNearHitLighting(mOptions))
+    {
+        mWorldCacheReset = true;
+        mpWorldCacheResolve = mpWorldCacheBackprop = nullptr;
+        mpWCIndirectLighting = mpWCIndirectSum = nullptr;
+        refreshLighting = true;
+    }
+    if (next.worldCacheNearHitCells != mOptions.worldCacheNearHitCells &&
+        (useNearHitLighting(next) || useNearHitLighting(mOptions)))
+    {
+        ++mGatherMethodEpoch;
+        refreshLighting = true;
+    }
+    if (next.cacheIndirectOnly != mOptions.cacheIndirectOnly && next.worldCache && !next.kajiya && !next.amdGI12)
+    {
+        // Never mix complete and indirect-only radiance, even with accumulation auto-reset off.
+        mWorldCacheReset = true;
+        refreshLighting = true;
+        ++mGatherMethodEpoch;
+        mpWorldCacheLast = mpWorldCacheDirect = mpWorldCacheBackprop = nullptr;
+    }
     if (next.sharc && next.sharcSceneScale != mOptions.sharcSceneScale) mWorldCacheReset = true;
     if (next.worldCache) { next.finalGather = !(next.amdGI12 && next.amdGI12NativeGather); next.restirGather = false; next.showProbes = false; next.useWRC = false; next.showWrcCells = false; }
     if (next.worldCache != mOptions.worldCache || next.sharc != mOptions.sharc || next.kajiya != mOptions.kajiya ||
@@ -1290,6 +1317,9 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     changed |= ray.program->addDefine("HASH_GRID_COMPACT", mOptions.sharcCompact ? "1" : "0");
     changed |= ray.program->addDefine("SHARC_LOCAL_ONLY_GATHER", mOptions.sharcLocalOnlyGather ? "1" : "0");
     changed |= ray.program->addDefine("COMMON_CACHE_GATHER", mOptions.commonCacheGather ? "1" : "0");
+    const bool indirectOnly = mOptions.cacheIndirectOnly && mOptions.worldCache && !mOptions.kajiya && !mOptions.amdGI12 && !fixedDepthGather();
+    changed |= ray.program->addDefine("CACHE_INDIRECT_ONLY", indirectOnly ? "1" : "0");
+    changed |= ray.program->addDefine("WC_NEAR_HIT", useNearHitLighting(mOptions) && &ray != &mWorldCacheTrace ? "1" : "0");
     changed |= ray.program->addDefine("SHARC_UPDATE", mOptions.sharc && &ray == &mWorldCacheTrace ? "1" : "0");
     changed |= ray.program->addDefine("SHARC_QUERY", mOptions.sharc && &ray != &mWorldCacheTrace ? "1" : "0");
     changed |= ray.program->addDefine("USE_ANALYTIC_LIGHTS", mpScene->useAnalyticLights() ? "1" : "0");
@@ -1513,7 +1543,7 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
     data.getDictionary()[getName() + ".internallyFiltered"] = false;
     if (mOptions.gatherRayStats)
     {
-        if (!mpGatherRayCounters) mpGatherRayCounters = mpDevice->createStructuredBuffer(4, 7, kTextureFlags);
+        if (!mpGatherRayCounters) mpGatherRayCounters = mpDevice->createStructuredBuffer(4, 10, kTextureFlags);
         context->clearUAV(mpGatherRayCounters->getUAV().get(), uint4(0));
     }
     data.getDictionary()[getName() + ".screenProbeGather"] = mOptions.screenProbeGather && mOptions.enableGI;
@@ -1864,7 +1894,7 @@ Properties RTXGIDDGI::getStats() const
     stats["lumenScreenProbeAdaptiveCount"] = std::min(lumenCounts[0], mLumenScreenProbe.adaptiveCapacity);
     stats["lumenScreenProbeAdaptiveOverflow"] = lumenCounts[1];
     stats["lumenScreenProbeUnsupportedPixels"] = lumenCounts[2];
-    uint32_t rayCounts[7] = {};
+    uint32_t rayCounts[10] = {};
     if (mOptions.gatherRayStats && mpGatherRayCounters) mpGatherRayCounters->getBlob(rayCounts, 0, sizeof(rayCounts));
     stats["gatherRayStats"] = mOptions.gatherRayStats;
     stats["gatherCandidateRays"] = rayCounts[0]; stats["gatherValidationRays"] = rayCounts[1];
@@ -1872,6 +1902,9 @@ Properties RTXGIDDGI::getStats() const
     stats["gatherPrimarySpecularRays"] = rayCounts[4];
     stats["gatherHitSpecularRays"] = rayCounts[5];
     stats["gatherOcclusionRays"] = rayCounts[6];
+    stats["worldCacheGatherHits"] = rayCounts[7];
+    stats["worldCacheNearHits"] = rayCounts[8];
+    stats["worldCacheGatherMisses"] = rayCounts[9];
     stats["screenProbeGather"] = mOptions.screenProbeGather;
     stats["screenProbeWidth"] = mScreenProbeDim.x;
     stats["screenProbeHeight"] = mScreenProbeDim.y;
@@ -1990,6 +2023,7 @@ Properties RTXGIDDGI::getStats() const
         stats["kajiyaCapacity"] = 65536u; stats["kajiyaCascades"] = 12u;
     }
     stats["worldCacheUpdates"] = mWorldCacheFrames;
+    stats["cacheIndirectOnly"] = mOptions.cacheIndirectOnly;
     if (mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && !mOptions.amdGI12 && mpWCStats)
     {
         uint32_t counters[4] = {};

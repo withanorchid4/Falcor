@@ -130,6 +130,7 @@ void updateWorldCache()
 }
 #endif
 #if WC_COMPUTE_STAGE
+float3 wcDirectIrradiance(float3 position, float3 normal, uint2 coord);
 [numthreads(8,8,1)]
 void traceWorldCacheLastBounce(uint3 dispatch : SV_DispatchThreadID)
 {
@@ -146,7 +147,18 @@ void traceWorldCacheLastBounce(uint3 dispatch : SV_DispatchThreadID)
     else
     {
         ShadingData sd=loadTriangleSurface(hit,ray.Direction);
-        if (validSurface(sd) && (sd.frontFacing || sd.mtl.isDoubleSided())) value=wcLookup(sd.posW,sd.getOrientedFaceNormal());
+        if (validSurface(sd) && (sd.frontFacing || sd.mtl.isDoubleSided()))
+        {
+            value=wcLookup(sd.posW,sd.getOrientedFaceNormal());
+#if CACHE_INDIRECT_ONLY
+            // This terminal hit has no material vertex in the backprop buffer.
+            // Restore its local term here, using the same light sampler as the other hits.
+            let material = gScene.materials.getMaterialInstance(sd,ExplicitLodTextureSampler(0.f));
+            let properties = material.getProperties(sd);
+            float3 irradiance = wcDirectIrradiance(sd.posW, properties.guideNormal, wcVertexCoord(path,gWCMaxVertices));
+            value += properties.emission + properties.diffuseReflectionAlbedo * (irradiance / (M_PI*gWCViewPreExposure));
+#endif
+        }
     }
     gWCContinuation[wcVertexCoord(path,i)]=value*gWCViewPreExposure;
 }
@@ -161,16 +173,8 @@ bool wcSampleAnalytic(float3 position, LightData light, float2 random, out Analy
     if(light.type==uint(LightType::Sphere)) return sampleSphereAreaLight(position,light,random,result);
     return false;
 }
-[numthreads(8,8,1)]
-void directWorldCache(uint3 dispatch : SV_DispatchThreadID)
+float3 wcDirectIrradiance(float3 position, float3 normal, uint2 coord)
 {
-    uint2 coord=dispatch.xy;
-    if(coord.x>=gWCPathDim.x || coord.y>=gWCPathDim.y*gWCMaxVertices) return;
-    if (gWCSortKey[coord]==65535u || gWCEntry[coord]==WC_INVALID) return;
-    uint4 packed=gWCHitRay[coord];
-    float3 direction=wcUnpackDirection(packed.w);
-    float3 position=wcRayOrigin(packed)+direction*gWCHitT[coord];
-    float3 normal=wcUnpackDirection(gWCNormal[coord]);
     float3 irradiance=float3(0.f);
 #if USE_ANALYTIC_LIGHTS
     uint count=gScene.getLightCount();
@@ -237,6 +241,25 @@ void directWorldCache(uint3 dispatch : SV_DispatchThreadID)
             irradiance=selectedIrradiance*(sumWeight/selectedWeight);
     }
 #endif
+    return irradiance;
+}
+[numthreads(8,8,1)]
+void directWorldCache(uint3 dispatch : SV_DispatchThreadID)
+{
+    uint2 coord=dispatch.xy;
+    if(coord.x>=gWCPathDim.x || coord.y>=gWCPathDim.y*gWCMaxVertices) return;
+    if (gWCSortKey[coord]==65535u) return;
+#if CACHE_INDIRECT_ONLY
+    // Only a predecessor consumes this value. Vertex zero has none.
+    if (coord.y < gWCPathDim.y) return;
+#else
+    if (gWCEntry[coord]==WC_INVALID) return;
+#endif
+    uint4 packed=gWCHitRay[coord];
+    float3 direction=wcUnpackDirection(packed.w);
+    float3 position=wcRayOrigin(packed)+direction*gWCHitT[coord];
+    float3 normal=wcUnpackDirection(gWCNormal[coord]);
+    float3 irradiance=wcDirectIrradiance(position,normal,coord);
     gWCDirect[coord]=gWCEmissive[coord]+gWCAlbedo[coord]*(irradiance/M_PI);
 }
 #endif

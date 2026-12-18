@@ -2,6 +2,9 @@
 // Keep official packed keys, fixed-point accumulation and in-place history update.
 #ifndef FALCOR_WORLD_CACHE
 #define FALCOR_WORLD_CACHE
+#ifndef WC_NEAR_HIT
+#define WC_NEAR_HIT 0
+#endif
 #include "CommonScaleDiagnostics.slangh"
 #ifndef WC_DEBUG_STATS
 #define WC_DEBUG_STATS 0
@@ -28,7 +31,14 @@ cbuffer WorldCacheCB
     float gWCViewPreExposure;
     float gWCCachePreExposure;
     float gWCTraceDistance;
+#if WC_NEAR_HIT
+    float gWCNearHitDistance;
+#endif
 };
+#if WC_NEAR_HIT
+RWBuffer<float4> gWCIndirectLighting;
+RWStructuredBuffer<uint3> gWCIndirectSum;
+#endif
 RWStructuredBuffer<uint> gWCKeys;
 RWBuffer<uint> gWCState; // R16_UINT: low8 unused frames, high8 accumulated frames
 RWBuffer<float4> gWCLighting; // typed R11G11B10; fixed cache pre-exposure, no history in w

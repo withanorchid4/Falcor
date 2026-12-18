@@ -19,7 +19,12 @@ float3 sharcQueryPath(ShadingData sd, float segmentLength, float3 primaryWeight,
     float alpha = .99f * .99f;
     float footprint = segmentLength * sqrt(.5f * alpha * alpha / (1.f - alpha * alpha));
     if (segmentLength > cell * sqrt(3.f) && footprint > cell && sharcLookup(hitData,cached))
+    {
+#if CACHE_INDIRECT_ONLY
+        cached += finiteRadiance(properties.emission,0u) + evaluateAnalyticDirect(sd,material,true,sg,2u);
+#endif
         return finiteRadiance(cached,0u);
+    }
     return finiteRadiance(finiteRadiance(properties.emission,0u) + evaluateAnalyticDirect(sd,material,true,sg),0u);
 #else
     float3 result = float3(0.f), weight = float3(1.f);
@@ -39,6 +44,9 @@ float3 sharcQueryPath(ShadingData sd, float segmentLength, float3 primaryWeight,
         float footprint = segmentLength * sqrt(.5f * alpha * alpha / (1.f - alpha * alpha));
         if (segmentLength > cell * sqrt(3.f) && footprint > cell && sharcLookup(hitData,cached))
         {
+#if CACHE_INDIRECT_ONLY
+            cached += finiteRadiance(properties.emission,0u) + evaluateAnalyticDirect(sd,material,true,sg,2u);
+#endif
             result += weight * cached; break;
         }
         result += weight * (finiteRadiance(properties.emission,0u) + evaluateAnalyticDirect(sd,material,true,sg));
@@ -97,7 +105,13 @@ void updateSharcCache()
         // Match sample ordering: max-vertex termination precedes UpdateHit.
         // No custom terminal cache query/bootstrap.
         if (bounce == gSharcBounces - 1u) break;
-        if (!SharcUpdateHit(params,state,sharcHit(sd.posW,n,properties.diffuseReflectionAlbedo),direct,sampleNext1D(sg))) break;
+        SharcHitData vertex = sharcHit(sd.posW,n,properties.diffuseReflectionAlbedo);
+#if SHARC_SEPARATE_EMISSIVE
+        // Count this sample, but only subsequent bounces may contribute to this voxel.
+        vertex.emissive = direct;
+        direct = float3(0.f);
+#endif
+        if (!SharcUpdateHit(params,state,vertex,direct,sampleNext1D(sg))) break;
         float3 segmentWeight = float3(1.f); // Update resets throughput each vertex.
         if (bounce > 3u)
         {

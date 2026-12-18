@@ -1,5 +1,6 @@
 """CPU source contracts for native training + common screen consumption (no GPU)."""
 import hashlib
+import re
 import runpy
 import sys
 import types
@@ -29,7 +30,7 @@ class CacheNativeComparisonContract(unittest.TestCase):
         self.assertIn('p["commonCacheGather"] = mOptions.commonCacheGather;', cpp)
         self.assertIn('else if (name == "commonCacheGather") next.commonCacheGather = value;', cpp)
         self.assertIn('addDefine("COMMON_CACHE_GATHER", mOptions.commonCacheGather ? "1" : "0")', cpp)
-        for flag in ('sharcCompact', 'sharcLocalOnlyGather'):
+        for flag in ('sharcCompact', 'sharcLocalOnlyGather', 'cacheIndirectOnly'):
             self.assertIn(f'bool {flag} = false;', source('RTXGIDDGI.h'))
             self.assertIn(f'p["{flag}"] = mOptions.{flag};', cpp)
 
@@ -56,18 +57,51 @@ class CacheNativeComparisonContract(unittest.TestCase):
         self.assertIn('finalGatherHitRadiance(primary.posW, sd, sample.wo, payload.hitT,', gather)
         self.assertIn('return finiteRadiance(sample.weight * radiance, 3u);', gather)
         self.assertIn('if (gWCFilter != 0u)', unified)
-        self.assertIn('radiance = wcClampRadiance(', unified)
+        self.assertIn('if (!cacheValid) radiance = float3(0.f);', unified)
+        self.assertIn('radiance += wcClampRadiance(', unified)
         self.assertIn('radiance = sharcQueryPath(sd, segmentLength, primaryWeight, sg);', unified)
         sharc = source('SharcTrace.slang')
         self.assertIn('#if SHARC_LOCAL_ONLY_GATHER', sharc)
         self.assertIn('segmentLength > cell * sqrt(3.f) && footprint > cell', sharc)
 
+    def test_indirect_only_preserves_local_light_on_previous_vertices(self):
+        cpp = source('RTXGIDDGI.cpp')
+        switch = cpp.split('if (next.cacheIndirectOnly !=', 1)[1].split('\n    }', 1)[0]
+        for action in ('mWorldCacheReset = true;', 'refreshLighting = true;', '++mGatherMethodEpoch;'):
+            self.assertIn(action, switch)
+        fg = source('UnifiedFinalGather.slang')
+        self.assertIn('commonCacheLocal(sd, sg) + (cached.valid ? cached.value : float3(0.f))', fg)
+        wc = source('LumenWorldCache.cs.slang').split('void backprop(', 1)[1]
+        self.assertIn('incoming = gWCDirect[next];', wc)
+        self.assertIn('incoming += wcLoadLighting(nextEntry)', wc)
+        self.assertIn('#if !CACHE_INDIRECT_ONLY\n        sample += wcClampRadiance(gWCDirect[coord]);', wc)
+        terminal = source('LumenWorldCacheTrace.slang').split('void traceWorldCacheLastBounce(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('value += properties.emission + properties.diffuseReflectionAlbedo', terminal)
+        sh = source('SharcTrace.slang').split('void updateSharcCache()', 1)[1]
+        self.assertIn('#if SHARC_SEPARATE_EMISSIVE', sh)
+        self.assertLess(sh.index('vertex.emissive = direct;'), sh.index('direct = float3(0.f);'))
+        self.assertLess(sh.index('direct = float3(0.f);'), sh.index('SharcUpdateHit(params,state,vertex,direct,'))
+        sdk = (ROOT / 'external/sharc/include/SharcCommon.h').read_text()
+        self.assertIn('sharcRadiance += sharcHitData.emissive;', sdk)
+
+    def test_near_hit_uses_finest_cells_and_excludes_local_light(self):
+        host = source('LumenWorldCache.cpp')
+        self.assertIn('cell*mOptions.worldCacheNearHitCells', host)
+        self.assertIn('2.f*mOptions.worldCacheFirstRadius/float(mOptions.worldCacheResolution)', host)
+        wc = source('LumenWorldCache.cs.slang').split('void backprop(', 1)[1]
+        self.assertLess(wc.index('gWCIndirectSum[entry]'), wc.index('sample += wcClampRadiance(gWCDirect[coord])'))
+        fg = source('UnifiedFinalGather.slang').split('if (segmentLength <= gWCNearHitDistance)', 1)[1].split('#endif', 1)[0]
+        self.assertIn('gWCIndirectLighting[slot]', fg)
+        self.assertIn('commonCacheLocal(sd, sg) + indirect', fg)
+        self.assertNotIn('wcLoadLighting', fg)
+        self.assertIn('if (slot == WC_INVALID)', fg)
+
     def test_native_update_resolve_sources_frozen(self):
-        # Fingerprints of the pre-common-consumer working tree, not git HEAD:
-        # preserve the already-present production/WRC changes too.
+        # WC and SHaRC training now have an opt-in indirect-only branch.
+        # Pin both branches; SHaRC resolve and the SDK remain unchanged.
         expected = {
-            'LumenWorldCacheTrace.slang': '99d876302a898fb8e4f22eb4d6d113b3942137bfdaa8f444e64fcb040c543f2a',
-            'LumenWorldCache.cs.slang': '2e2b0ce00e40872ffd83cc2f00b589b5b6b781d0933195b96c52dc9e3a73feb0',
+            'LumenWorldCacheTrace.slang': '5afb242ad234f2dbfad8597c2791ed85e8b2cfb75f914c0caf4f90c82618740e',
+            'LumenWorldCache.cs.slang': 'ae325d4f592a4feb2175413196e69dbefa7b2d15c84ffa3752a6e2b9f84b0419',
             # Host scale/budget bindings and parameter construction now have explicit
             # opt-in experiment controls, covered by test_common_cache_scale.py.
             # Keep native resolve and update transport byte-frozen below (not SDK edits).
@@ -75,10 +109,16 @@ class CacheNativeComparisonContract(unittest.TestCase):
         }
         for name, digest in expected.items():
             with self.subTest(name=name):
-                self.assertEqual(hashlib.sha256(source(name).encode()).hexdigest(), digest)
+                text = source(name)
+                if name == 'LumenWorldCache.cs.slang':
+                    # Pin the experimental variant and verify the unchanged base transport separately.
+                    self.assertEqual(hashlib.sha256(text.encode()).hexdigest(),
+                                     '9f08f98f55661ee6e201cbf54dedc63f0123e28e63db9cb1184eeb6ece3f4868')
+                    text = re.sub(r'(?ms)^#if WC_NEAR_HIT\n.*?^#endif\n', '', text)
+                self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), digest)
         update = source('SharcTrace.slang').split('[shader("raygeneration")]', 1)[1]
         self.assertEqual(hashlib.sha256(('[shader("raygeneration")]' + update).encode()).hexdigest(),
-                         'e25cd2fc4a849a8769201b4099e87a1b0452704d202206ffda44c2ea006a01d3')
+                         '836b47657af4681efbd326c5744c460eb4c761935448a11ac5cf445b23c4d932')
 
     def test_graph_factory_runs_native_pass_only(self):
         class Pass:

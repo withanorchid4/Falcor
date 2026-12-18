@@ -37,13 +37,13 @@ float3 fgComposeRadiance(FinalGatherCacheResult cached, float3 local, float3 alb
 
 #if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE || KAJIYA_CACHE || AMD_GI12_CACHE)
 // Screen-only consumer at B. Native training/resolve and their clamp policies
-// are independent of this opt-in policy. WC/SH hits already include emission;
-// Kajiya instead combines kjCacheLocal with albedo * incident indirect below.
+// are independent of this opt-in policy. WC/SH store outgoing radiance, with
+// local light excluded when CACHE_INDIRECT_ONLY is active.
 float3 commonCacheLocal(ShadingData sd, inout SampleGenerator sg)
 {
     let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
     return finiteRadiance(finiteRadiance(material.getProperties(sd).emission, 0u) +
-        evaluateAnalyticDirect(sd, material, true, sg), 0u);
+        evaluateAnalyticDirect(sd, material, true, sg, 2u), 0u);
 }
 
 FinalGatherCacheResult commonCacheLookup(float3 queryOrigin, ShadingData sd)
@@ -98,14 +98,35 @@ FinalGatherCacheResult commonCacheLookup(float3 queryOrigin, ShadingData sd)
 #endif
 }
 
-float3 commonCacheConsume(float3 queryOrigin, ShadingData sd, inout SampleGenerator sg)
+float3 commonCacheConsume(float3 queryOrigin, ShadingData sd, float segmentLength, inout SampleGenerator sg)
 {
 #if KAJIYA_CACHE
     sd.mtl.setDoubleSided(true);
 #else
     if (!sd.frontFacing && !sd.mtl.isDoubleSided()) return float3(0.f);
 #endif
+#if LUMEN_WORLD_CACHE
+    fgCountRay(7u);
+#if WC_NEAR_HIT
+    if (segmentLength <= gWCNearHitDistance)
+    {
+        uint slot = wcSlot(wcKey(sd.posW, sd.getOrientedFaceNormal()), false);
+        // Count misses separately so near hits + misses equals the number of local evaluations.
+        if (slot == WC_INVALID)
+        {
+            fgCountRay(9u);
+            return commonCacheLocal(sd, sg);
+        }
+        fgCountRay(8u);
+        float3 indirect = gWCIndirectLighting[slot].rgb / gWCCachePreExposure;
+        return finiteRadiance(commonCacheLocal(sd, sg) + indirect, 0u);
+    }
+#endif
+#endif
     FinalGatherCacheResult cached = commonCacheLookup(queryOrigin, sd);
+#if LUMEN_WORLD_CACHE
+    if (!cached.valid) fgCountRay(9u);
+#endif
 #if KAJIYA_CACHE
     // Preserve lookup RNG independence and local NEE ordering, including on miss.
     let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
@@ -114,9 +135,14 @@ float3 commonCacheConsume(float3 queryOrigin, ShadingData sd, inout SampleGenera
     if (cached.valid) return finiteRadiance(fgComposeRadiance(cached, local, properties.diffuseReflectionAlbedo), 0u);
     return local;
 #else
-    // Complete outgoing values already contain B's material and local lighting.
+    // The cache already includes B's albedo. Add local light exactly once,
+    // including on a miss. Sky and light reached by continuation stay cached.
+#if CACHE_INDIRECT_ONLY && (LUMEN_WORLD_CACHE || SHARC_CACHE)
+    return finiteRadiance(commonCacheLocal(sd, sg) + (cached.valid ? cached.value : float3(0.f)), 0u);
+#else
     if (cached.valid) return finiteRadiance(cached.value, 0u);
     return commonCacheLocal(sd, sg);
+#endif
 #endif
 }
 #endif
@@ -157,7 +183,7 @@ float3 finalGatherHitRadiance(float3 queryOrigin, ShadingData sd, float3 inciden
 #else
     float3 radiance = float3(0.f);
 #if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE || KAJIYA_CACHE || AMD_GI12_CACHE)
-        radiance = commonCacheConsume(queryOrigin, sd, sg);
+        radiance = commonCacheConsume(queryOrigin, sd, segmentLength, sg);
 #elif SHARC_CACHE
         radiance = sharcQueryPath(sd, segmentLength, primaryWeight, sg);
 #elif LUMEN_WORLD_CACHE
@@ -165,12 +191,11 @@ float3 finalGatherHitRadiance(float3 queryOrigin, ShadingData sd, float3 inciden
         bool cacheValid;
         if (gWCFilter != 0u) cacheValid = wcLookupFiltered(sd.posW, sd.getOrientedFaceNormal(), sampleNext2D(sg), radiance);
         else cacheValid = wcLookupValid(sd.posW, sd.getOrientedFaceNormal(), radiance);
-        if (!cacheValid)
+        if (!cacheValid || CACHE_INDIRECT_ONLY)
         {
-            // Match the cached outgoing-radiance contract on a miss. This is a
-            // direct-only cold-start fallback, not a second indirect estimator.
             let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
-            radiance = wcClampRadiance(finiteRadiance(material.getProperties(sd).emission, 0u) + evaluateAnalyticDirect(sd, material, true, sg));
+            if (!cacheValid) radiance = float3(0.f);
+            radiance += wcClampRadiance(finiteRadiance(material.getProperties(sd).emission, 0u) + evaluateAnalyticDirect(sd, material, true, sg, 2u));
         }
 #else
         bool cached = false;

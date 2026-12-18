@@ -14,6 +14,7 @@ ref<ComputePass> RTXGIDDGI::createWorldCacheScenePass(const char* entry)
     auto defines=mpScene->getSceneDefines();
     defines.add(mpSampleGenerator->getDefines());
     defines.add("PAD_RANDOM_NUMBERS","0");
+    defines.add("CACHE_INDIRECT_ONLY",mOptions.cacheIndirectOnly?"1":"0");
     return ComputePass::create(mpDevice,desc,defines,false);
 }
 void RTXGIDDGI::bindWorldCacheScenePass(RenderContext* context,const ref<ComputePass>& pass,const RenderData& data)
@@ -71,14 +72,34 @@ void RTXGIDDGI::prepareWorldCache(RenderContext* context)
     if (!mWorldCacheTrace.program) buildRayProgram(mWorldCacheTrace,shader,"updateWorldCache");
     if (!mpWorldCacheLast) mpWorldCacheLast=createWorldCacheScenePass("traceWorldCacheLastBounce");
     if (!mpWorldCacheDirect) mpWorldCacheDirect=createWorldCacheScenePass("directWorldCache");
-    if (!mpWorldCacheResolve) mpWorldCacheResolve=ComputePass::create(mpDevice,"RenderPasses/RTXGIDDGI/LumenWorldCache.cs.slang","resolve");
-    if (!mpWorldCacheBackprop) mpWorldCacheBackprop=ComputePass::create(mpDevice,"RenderPasses/RTXGIDDGI/LumenWorldCache.cs.slang","backprop");
+    const bool nearHit = useNearHitLighting(mOptions);
+    if (nearHit && !mpWCIndirectLighting)
+    {
+        mpWCIndirectLighting = mpDevice->createTypedBuffer(ResourceFormat::R11G11B10Float,kEntries,kFlags);
+        mpWCIndirectSum = mpDevice->createStructuredBuffer(12,kEntries,kFlags);
+        mWorldCacheReset = true;
+    }
+    if (!mpWorldCacheResolve)
+    {
+        DefineList defines;
+        defines.add("WC_NEAR_HIT", nearHit ? "1" : "0");
+        mpWorldCacheResolve=ComputePass::create(mpDevice,"RenderPasses/RTXGIDDGI/LumenWorldCache.cs.slang","resolve",defines);
+    }
+    if (!mpWorldCacheBackprop)
+    {
+        DefineList defines;
+        defines.add("CACHE_INDIRECT_ONLY", mOptions.cacheIndirectOnly ? "1" : "0");
+        defines.add("WC_NEAR_HIT", nearHit ? "1" : "0");
+        mpWorldCacheBackprop=ComputePass::create(mpDevice,"RenderPasses/RTXGIDDGI/LumenWorldCache.cs.slang","backprop",defines);
+    }
     // Only the explicit WC invalidation channel owns persistent history.
     // Shared DDGI/WRC option changes must not clear this backend.
     mReallocate = false;
     if (mWorldCacheReset)
     {
         for (auto b:{mpWCKeys,mpWCState,mpWCLighting,mpWCAccumulation,mpWCStats,mpDiagnostics}) context->clearUAV(b->getUAV().get(),uint4(0));
+        if (nearHit)
+            for (auto b:{mpWCIndirectLighting,mpWCIndirectSum}) context->clearUAV(b->getUAV().get(),uint4(0));
         mUpdatedFrames=mWorldCacheFrames=0;
         mWorldCacheReset=mResetPending=false;
         mWCNeedsFill=true;
@@ -116,7 +137,7 @@ void RTXGIDDGI::bindWorldCache(const ShaderVar& root,uint32_t stage)
 {
     if(stage==1u) root["gWCBlueNoise"]=mpWCBlueNoise;
     if(stage==2u || stage==3u) {root["gWCSkyCube"]=mpWCSkyCube; root["gWCSkySampler"]=mpSampler;}
-    if(stage==4u || stage==7u)
+    if(stage==4u || stage==7u || (stage==3u && mOptions.cacheIndirectOnly))
     {
         root["gWCLightGridCount"]=mpWCLightGridCount; root["gWCLightGridIndices"]=mpWCLightGridIndices;
         root["WorldCacheLightGridCB"]["gWCLightGridOrigin"]=mpScene->getCamera()->getPosition();
@@ -125,6 +146,11 @@ void RTXGIDDGI::bindWorldCache(const ShaderVar& root,uint32_t stage)
     if(stage==6u) root["gWCState"]=mpWCState;
     if(stage==0u || stage==3u || stage==5u || stage==6u) root["gWCLighting"]=mpWCLighting;
     if(stage==5u || stage==6u) root["gWCAccumulation"]=mpWCAccumulation;
+    if (useNearHitLighting(mOptions))
+    {
+        if (stage==5u || stage==6u) root["gWCIndirectSum"]=mpWCIndirectSum;
+        if (stage==0u || stage==6u) root["gWCIndirectLighting"]=mpWCIndirectLighting;
+    }
 #if 0 // Official non-debug path has no per-lookup/per-entry diagnostic atomics.
     root["gWCStats"]=mpWCStats;
 #endif
@@ -160,6 +186,7 @@ void RTXGIDDGI::bindWorldCache(const ShaderVar& root,uint32_t stage)
     cb["gWCContinueProbability"]=mOptions.worldCacheContinueProbability;
     cb["gWCViewPreExposure"]=1.f; cb["gWCCachePreExposure"]=1.f/16.f;
     cb["gWCTraceDistance"]=mOptions.worldCacheTraceDistance; // UE post-process default 20000 cm.
+    if (stage==0u && useNearHitLighting(mOptions)) cb["gWCNearHitDistance"]=cell*mOptions.worldCacheNearHitCells;
 }
 void RTXGIDDGI::updateWorldCache(RenderContext* context,const RenderData& data)
 {
@@ -205,6 +232,17 @@ void RTXGIDDGI::renderWorldCacheUI(Gui::Widgets& widgets)
     auto o=mOptions; Properties p;
     if(widgets.checkbox("Update cache",o.update)) p["updateEnabled"]=o.update;
     if(widgets.button("Reset cache")) reset();
+    if (!o.amdGI12 && !fixedDepthGather())
+    {
+        if (widgets.checkbox("Cache indirect only", o.cacheIndirectOnly)) p["cacheIndirectOnly"] = o.cacheIndirectOnly;
+        widgets.tooltip("Evaluate direct lighting and emission at the final gather hit. Switching clears the cache and GI history.");
+        if (!o.sharc && o.commonCacheGather && !o.cacheIndirectOnly)
+        {
+            if (widgets.var("Near hit lighting (cells)",o.worldCacheNearHitCells,0.f,256.f,.25f))
+                p["worldCacheNearHitCells"]=o.worldCacheNearHitCells;
+            widgets.tooltip("Shade short FG segments locally. Distance is measured in finest cell widths. Zero reuses full radiance at all distances.");
+        }
+    }
     if(o.sharc)
     {
         if(widgets.var("Cell density",o.sharcSceneScale,1.f,63.f)) p["sharcSceneScale"]=o.sharcSceneScale;

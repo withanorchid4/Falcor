@@ -77,12 +77,14 @@ MERL/coated 等不能通过 active-lobe 接口分离高光的材质，不启用�
 | Importance history | 保存上述空间滤波完成后的 radiance；没有用未滤波 scatter 结果指导下一帧 |
 | Irradiance | `ScreenProbeConvertToIrradianceCS`；SH3、6×6 方向 irradiance 加一圈边界，R11G11B10 纹理及量化抖动，硬件双线性采样 |
 | Full-resolution integrate | `LumenScreenProbeGather.usf`；几何约束位置抖动、plane-weight 四角、自适应替换、fallback 权重、随机单探针插值 |
-| Short-range AO | 选择 `LumenShortRangeAOHardwareRayTracing.usf` 硬件分支；半分辨率、4 条 cosine **visibility** 射线，camera-relative/normal bias，单独计数 |
+| Short-range AO | `LumenScreenSpaceBentNormal.usf` 默认 horizon 分支；半分辨率、2 个切片、每侧 3 步深度搜索，解析积分可见度与 bent normal，无额外硬光追射线 |
 | Temporal / composite | `LumenScreenProbeGatherTemporal.usf`；可见性屏蔽的双线性 history、约 10 帧、moving 快更新；AO 邻域 clamp/temporal 与 GI 分开，默认在 GI temporal 后合成 AO multibounce |
 
 探针 temporal filtering 的原版默认是关闭的，当前也不叠加这一层。
-短程 AO 选用 UE 的硬件分支，而非其默认屏幕 horizon 分支；其额外射线和耗时必须
-包含在统计中。半分辨率 GBuffer/AO 重建使用 Falcor 的单 closure 几何数据，
+短程 AO 使用 UE 默认的屏幕 horizon 算法，保留投影法线归一化、前景样本衰减与 bent normal 积分。
+Falcor 从可见表面生成半分辨率最远线性深度，代替 UE HZB 的首层；背景深度不贡献遮挡。
+当前固定使用 2 倍降采样、2 个切片、3 步、前景衰减指数 1 和 bent normal，未接入 UE 的质量档位配置或头发体素。
+AO 深度准备和重建耗时均计入 FG。半分辨率 GBuffer/AO 重建使用 Falcor 的单 closure 几何数据，
 没有依赖 UE 的 StochasticLighting/Substrate 渲染基础设施。
 
 方向 radiance / trace 临时缓冲使用 FP32，保留线性 hit distance；UE 部分对应目标
@@ -121,15 +123,18 @@ RTDGI 的 reservoir、validation、temporal/spatial reuse 和滤波数学保留�
 
 在 `Final gather > Mode` 选择对应模式后，下方显示该模式自己的 AO 开关：
 
-- Lumen Screen Probe：`Ambient occlusion (hardware RT)`，属性 `lumenScreenProbeAO`。
-- Kajiya RTDGI：`Ambient occlusion (screen space)`，属性 `kajiyaRTDGIAO`。
+- Lumen Screen Probe：`Ambient occlusion (screen space)`，属性 `lumenScreenProbeAO`。
+- Kajiya RTDGI：`Ambient occlusion (screen space)`，属性 `kajiyaRTDGIAO`。开启后可在 `AO method` 选择原生 Kajiya 或 Lumen 短程 AO。
+
+RTDGI 默认使用 Kajiya AO 引导重建。改选 Lumen 时，RTDGI 复用 `LumenShortRangeAO.slang` 的可见度计算和多次反弹近似，在合成阶段调节间接光。它沿用 RTDGI 重投影，单独累积 AO。本地 PT 画面对照见 `docs/RTDGI-AO-Methods.md`。
 
 两项默认开启、独立保存，切换 FG 模式后保留各自设置。关闭会跳过该模式的
-AO 计算/滤波阶段并使用无遮挡结果；Lumen 不再发射近场 AO 射线，RTDGI 也会
+AO 计算/滤波阶段并使用无遮挡结果；两种 AO 均不发射硬光追射线，RTDGI 也会
 忽略可选的外部 `rtdgiOcclusion` 输入。AO 切换会使相关 GI/AO 历史失效，防止
 重新打开时混入旧结果。停用的 AO 纹理保留分配，便于再次开启。
 
 ```python
+p.set_properties({'kajiyaRTDGIAO': True, 'kajiyaRTDGIAOMethod': 'Lumen'})  # 默认方法为 'Kajiya'
 p.set_properties({'lumenScreenProbeAO': False, 'kajiyaRTDGIAO': False})
 ```
 
@@ -146,7 +151,7 @@ p.set_properties({'lumenScreenProbeAO': False, 'kajiyaRTDGIAO': False})
 | gatherPrimaryShadowRays | 共同主表面连续直接光阴影 |
 | gatherPrimarySpecularRays | 主表面 delta 直接反射 |
 | gatherHitSpecularRays | B 点 delta 直接反射 |
-| gatherOcclusionRays | Lumen 短程 AO 可见性；RTDGI 的屏幕 horizon AO 不发硬件射线 |
+| gatherOcclusionRays | AO 硬光追射线；当前两种屏幕 horizon AO 均为 0 |
 
 没有为对齐预算修改任何候选/验证策略。Compute probe 阶段使用 GPU actual-count
 二维 indirect dispatch，避免按最大容量启动空工作组及 5K 一维 group 限制。
@@ -154,6 +159,17 @@ Falcor `Scene::raytrace` 当前没有 indirect 接口，所以 probe raygen 仍�
 在 shader 中剔除未分配探针；统计只计真实 TraceRay，不把提前退出的 invocation 当射线。
 
 ## 验证
+
+### 屏幕空间 AO 切换（2026-12-11）
+
+Release 编译及 `build/lumen-screen-ao-20261211/checked.json` 的 46 组 GPU 回归通过，
+覆盖静止、移动、停止、模式切换、reset、奇数分辨率及动态遮挡物。
+Lumen AO 开启时硬光追 AO 射线为 0；共同直接光历史检查通过。本轮没有计算 PT，也未重测性能。
+
+`build/lumen-screen-ao-toggle-20261211-02/checked.json` 的 6 组开关对照通过：
+161×119、每次重置后累积 128 帧；无遮挡平面中心区域间接光平均绝对差约 0.033%，
+矮遮挡物场景中心区域约 1.14%，遮挡场景全屏间接光均值降低 0.278%。
+两次关闭 AO 的重复结果平均绝对差约 0.02%，所有 AO 硬光追射线计数为 0。
 
 `tests/ddgi/lumen_screen_probe_smoke.py` 覆盖模式切换、GI 关闭/恢复、reset、resize、
 RTDGI 原照明与共同照明切换。`lumen_screen_probe_validation.py` 与对应 checker
@@ -166,6 +182,8 @@ Sponza 实际射线预算及关闭计数后的 GPU profiling。
 
 
 ### 2026-12-10 GPU 验证结果
+
+本节为历史数据，Lumen 当时使用硬光追短程 AO；不代表切换为屏幕空间 AO 后的射线预算与耗时。
 
 设备 NVIDIA GeForce RTX 5070，D3D12 Release。质量/隔离/预算共 240 组抓帧；
 四后端选择器在固定深度照明下的受控图像一致（绝对差 <= 1e-6）；

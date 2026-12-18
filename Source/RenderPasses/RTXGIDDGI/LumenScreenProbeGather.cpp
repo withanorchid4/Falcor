@@ -80,6 +80,8 @@ void RTXGIDDGI::prepareLumenScreenProbe(RenderContext* context, uint2 dim)
         l.allocatedBytes+=uint64_t(atlasWidth)*atlasHeight*4u;
         const uint2 half=(dim+uint2(1))/2u;
         l.shortAOTexture=mpDevice->createTexture2D(half.x,half.y,ResourceFormat::RGBA16Float,1,1,nullptr,flags);
+        l.aoDepthTexture=mpDevice->createTexture2D(half.x,half.y,ResourceFormat::R32Float,1,1,nullptr,flags);
+        l.allocatedBytes+=uint64_t(half.x)*half.y*4u;
         l.allocatedBytes+=uint64_t(half.x)*half.y*8u;
         l.fullAOTexture = texture(ResourceFormat::RGBA16Float, 8);
         l.resolved = texture(ResourceFormat::RGBA32Float, 16);
@@ -126,6 +128,7 @@ void RTXGIDDGI::bindLumenScreenProbe(const ShaderVar& root, const RayProgram& pr
     root["gLspMasks"] = l.masks; root["gLspHeaders"] = l.headers;
     root["gLspIndices"] = l.indices; root["gLspCounters"] = l.counters;
     root["gLspBRDF"] = l.brdf; root["gLspRayInfo"] = l.rayInfo; root["gLspTraces"] = l.traces;
+    root["gLspAODepth"] = mOptions.lumenScreenProbeAO ? l.aoDepthTexture : ref<Texture>();
     root["gLspShortAO"] = mOptions.lumenScreenProbeAO ? l.shortAOTexture : ref<Texture>(); root["gLspAOFull"] = mOptions.lumenScreenProbeAO ? l.fullAOTexture : ref<Texture>(); root["gLspAOHistory"] = mOptions.lumenScreenProbeAO ? l.aoHistory[r] : ref<Texture>(); root["gLspAOOut"] = mOptions.lumenScreenProbeAO ? l.aoHistory[w] : ref<Texture>();
     root["gLspSH"] = l.harmonics; root["gLspBlueNoise"] = l.blueNoise;
     root["gLspHistoryRadiance"] = l.historyRadiance;
@@ -168,6 +171,7 @@ void RTXGIDDGI::executeLumenScreenProbe(RenderContext* context, const RenderData
       dispatch(l.screenData,uint2(l.capacity*64u,1),3); dispatch(l.importance,uint2(l.capacity*64u,1),4); }
     if (mOptions.lumenScreenProbeAO)
     {
+        { FALCOR_PROFILE(context,"LumenShortRangeAODepth"); dispatch(l.aoDepth,(l.dim+uint2(1))/2u,15); }
         { FALCOR_PROFILE(context,"LumenShortRangeAO"); dispatch(l.shortAO,(l.dim+uint2(1))/2u,15); }
         { FALCOR_PROFILE(context,"LumenShortRangeAOUpsample"); dispatch(l.aoUpsample,l.dim,16); }
     }

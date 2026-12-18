@@ -135,9 +135,10 @@ private:
         bool jitterHalfGather = false;
         bool screenProbeGather = false; // Uniform + adaptive screen probes, 64 rays, external accumulation.
         bool lumenScreenProbeGather = false;
-        bool kajiyaRTDGIAO = true; // Optional screen-space horizon AO.
+        bool kajiyaRTDGIAO = true;
+        bool kajiyaRTDGILumenAO = false; // Alternative to the native reconstruction guide.
         bool kajiyaRTDGITemporalPermutations = true; // Native optional neighbor-history reuse.
-        bool lumenScreenProbeAO = true; // Optional hardware short-range AO.
+        bool lumenScreenProbeAO = true; // Optional screen-space horizon AO.
         bool lumenScreenProbeStochasticInterpolation = true;
         bool lumenScreenProbeReconstructionJitter = true;
         uint32_t lumenScreenProbeTemporalMaxFrames = 32;
@@ -218,10 +219,10 @@ private:
     void executeComparisonDirect(RenderContext* context, const RenderData& data);
     struct LumenScreenProbeState
     {
-        RayProgram place, mark, spawn, args, screenData, importance, trace, shortAO, aoUpsample, scatter, spatial, sh, irradiance, integrate, temporal;
+        RayProgram place, mark, spawn, args, screenData, importance, trace, aoDepth, shortAO, aoUpsample, scatter, spatial, sh, irradiance, integrate, temporal;
         ref<Buffer> probes[2], masks, headers, indices, counters, brdf, rayInfo, traces, radiance[2], historyRadiance, harmonics;
         ref<Buffer> dispatchArgs, disocclusion, traceMoving, moving;
-        ref<Texture> blueNoise, resolved, irradianceAtlas, shortAOTexture, fullAOTexture, aoHistory[2], lighting[2], geometry[2];
+        ref<Texture> blueNoise, resolved, irradianceAtlas, aoDepthTexture, shortAOTexture, fullAOTexture, aoHistory[2], lighting[2], geometry[2];
         uint2 dim = uint2(0), grid = uint2(0);
         uint32_t capacity = 0, adaptiveCapacity = 0, ping = 0, frame = 0, spatialPass = 0, stageMask = 0;
         bool valid = false, reset = true;
@@ -386,6 +387,9 @@ private:
     {
         RayProgram reproject, validate, candidate, temporal, spatial, resolve, temporalFilter, spatialFilter;
         RayProgram aoTrace, aoSpatial, aoUpsample, aoTemporal, reprojectionMap, invalidityIntegrate;
+        RayProgram lumenAODepth, lumenAOTrace, lumenAOUpsample, lumenAOTemporal;
+        ref<Texture> lumenNoise, lumenDepth, lumenShortAO, lumenFullAO, lumenAOHistory[2];
+        uint64_t lumenAOBytes = 0;
         // Native temporal SoA. Register-local samples never own persistent storage.
         ref<Texture> radiance[2], rayOrigin[2], ray[2], reservoir[2], candidateMeta[2], hitNormal[2];
         ref<Texture> candidateRadiance, candidateNormal, candidateHit, packedTemporal, spatialSamples[2];
@@ -405,7 +409,7 @@ private:
     } mKajiyaRTDGI;
     void prepareKajiyaRTDGI(RenderContext* context, uint2 dim);
     void executeKajiyaRTDGI(RenderContext* context, const RenderData& data);
-    void bindKajiyaRTDGI(const ShaderVar& root);
+    void bindKajiyaRTDGI(const ShaderVar& root, const RayProgram& program);
     RayProgram mRestirInitialProgram, mRestirTemporalProgram, mRestirSpatialProgram, mRestirIntegrateProgram;
     ref<Buffer> mpRestirInitial, mpRestirTemporal, mpRestirSpatial, mpRestirHistory;
     ref<Buffer> mpRestirInput, mpRestirOutput;

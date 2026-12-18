@@ -3,12 +3,6 @@
 // Falcor triangle/material/resource bridge and fixed-depth comparison seam.
 // See docs/LumenScreenProbeGather.md for source mapping and deliberate exclusions.
 #if LUMEN_SCREEN_PROBE_GATHER
-struct LspProbe
-{
-    float3 position; float depth;
-    float3 normal; uint valid;
-    uint2 pixel; uint2 padding;
-};
 cbuffer LumenScreenProbeCB
 {
     uint2 gLspGrid;
@@ -36,7 +30,6 @@ StructuredBuffer<float4> gLspRadiance;
 RWStructuredBuffer<float4> gLspRadianceOut;
 StructuredBuffer<float4> gLspHistoryRadiance;
 RWStructuredBuffer<float4> gLspSH;
-Texture2D<float4> gLspBlueNoise;
 Texture2D<float2> gLspMotion;
 #if LSP_WORLD_MOTION
 Texture2D<float4> gLspMotionW;
@@ -44,7 +37,8 @@ Texture2D<float4> gLspMotionW;
 RWTexture2D<float4> gLspResolved;
 Texture2D<float4> gLspLightingHistory, gLspGeometryHistory;
 RWTexture2D<float4> gLspLightingOut, gLspGeometryOut;
-RWTexture2D<float4> gLspShortAO,gLspAOFull;
+uint lspAOFrame() { return gLspFrame; }
+#include "LumenShortRangeAO.slang"
 Texture2D<float4> gLspAOHistory;
 RWTexture2D<float4> gLspAOOut;
 
@@ -71,10 +65,6 @@ uint2 lspPCG(uint2 p)
     v.x += v.y*v.z; v.y += v.z*v.x; v.z += v.x*v.y;
     return v.xy >> 16u;
 }
-float2 lspNoise(uint2 p, uint frame)
-{
-    return gLspBlueNoise.Load(int3(p.x & 127u, (p.y & 127u) + (frame & 63u)*128u, 0)).xy;
-}
 // Clarberg equal-area mapping, MonteCarlo.ush::EquiAreaSphericalMapping.
 float3 lspDirection(float2 uv)
 {
@@ -92,34 +82,6 @@ void lspBasis(float3 n, out float sh[9])
     sh[8]=.546274f*(n.x*n.x-n.y*n.y);
 }
 float lspBand(uint j) { return j==0 ? M_PI : j<4 ? 2.f*M_PI/3.f : M_PI*.25f; }
-bool lspSurface(uint2 pixel, out ShadingData sd)
-{
-    sd = {};
-    if (any(pixel >= gFrameDim)) return false;
-    HitInfo h = HitInfo(gVBuffer[pixel]);
-    if (!h.isValid()) return false;
-    sd = loadTriangleSurface(h, primaryRayDirection(pixel));
-    return validSurface(sd);
-}
-LspProbe lspLoadProbe(uint2 pixel)
-{
-    LspProbe p = {}; p.pixel = pixel;
-    ShadingData sd;
-    if (lspSurface(pixel, sd))
-    {
-        let m = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f), primaryMaterialHints());
-        p.position=sd.posW; p.normal=m.getProperties(sd).guideNormal;
-        // UE SceneDepth is positive view-space depth, not distance to the eye.
-        p.depth=abs(mul(gScene.camera.data.viewMat, float4(sd.posW,1.f)).z);
-        p.valid=1u;
-    }
-    return p;
-}
-float2 lspPlaneWeight(LspProbe target, LspProbe probe)
-{
-    float relative = dot(probe.position-target.position,target.normal)/max(target.depth,1e-5f);
-    return probe.valid ? exp2(float2(-10000.f,-1000.f)*relative*relative) : float2(0.f);
-}
 uint2 lspCornerBase(float2 pixel, uint frame)
 {
     float2 coord = clamp(pixel-float2(lspJitter(frame)), 0.f, float2(gFrameDim)-1.f);
@@ -423,72 +385,6 @@ int2 lspWrap(int2 p)
     else if(p.y>7) { p.y=15-p.y; p.x=7-p.x; }
     return clamp(p,0,7);
 }
-// LumenShortRangeAOHardwareRayTracing.usf opaque path: 4 cosine visibility
-// rays at half resolution. These rays never evaluate or cache radiance.
-uint2 lspAOPixel(uint2 p)
-{
-    uint phase=gLspFrame&3u;
-    return min(p*2u+uint2(phase&1u,phase>>1u),gFrameDim-1u);
-}
-[shader("raygeneration")]
-void lspShortAO()
-{
-    uint2 pixel=DispatchRaysIndex().xy;
-    LspProbe p=lspLoadProbe(lspAOPixel(pixel));
-    if(!p.valid) { gLspShortAO[pixel]=float4(0.f,0.f,0.f,1.f); return; }
-    float3 t=normalize(cross(abs(p.normal.z)<.999f?float3(0,0,1):float3(0,1,0),p.normal));
-    float3 b=cross(p.normal,t), unoccluded=0.f,bent=0.f;
-    // MaxScreenTraceFraction.x=32/width; UE projection multiplier is depth/proj[0][0].
-    float distance=(64.f/float(gFrameDim.x))*p.depth/abs(gScene.camera.data.projMat[0][0]);
-    ShadingData sd=loadTriangleSurface(HitInfo(gVBuffer[p.pixel]),primaryRayDirection(p.pixel));
-    float3 cameraVector=p.position-gScene.camera.getPosition();
-    float cameraDistance=length(cameraVector);
-    float bias=max(cameraDistance*1e-4f,.001f); // UE .1 cm in a meter-based scene.
-    float3 cameraOffset=cameraVector/max(cameraDistance,1e-5f)*bias;
-    for(uint k=0;k<4;++k)
-    {
-        float2 u=lspNoise(p.pixel,gLspFrame*4u+k);
-        float r=sqrt(u.x),phi=2.f*M_PI*u.y;
-        float3 direction=t*(r*cos(phi))+b*(r*sin(phi))+p.normal*sqrt(1.f-u.x);
-        float normalBias=lerp(max(.0001f,bias),.0001f,saturate(dot(p.normal,direction)));
-        float3 origin=p.position-cameraOffset+p.normal*normalBias;
-        bool visible=traceShadow(origin,direction,max(distance,1e-5f),6u);
-        unoccluded+=direction;bent+=direction*(visible?1.f:0.f);
-    }
-    bent/=max(length(unoccluded),1e-5f);
-    // UE temporal unpacks bent direction and AO length before filtering.
-    // Averaging length-carrying vectors would darken even fully visible samples.
-    float ao=length(bent);
-    gLspShortAO[pixel]=float4(bent/max(ao,1e-5f),ao);
-}
-float4 lspReadAO(uint2 pixel,LspProbe p)
-{
-    uint2 halfDim=(gFrameDim+1u)/2u;
-    float2 coord=(float2(pixel)-float2(gLspFrame&1u,(gLspFrame>>1u)&1u))*.5f;
-    int2 base=int2(floor(coord));float2 f=frac(coord);float4 value=0.f;float total=0.f;
-    for(uint c=0;c<4;++c)
-    {
-        int2 q=clamp(base+int2(c&1u,c>>1u),int2(0),int2(halfDim)-1);
-        LspProbe sample=lspLoadProbe(lspAOPixel(uint2(q)));
-        float w=((c&1u)?f.x:1.f-f.x)*((c&2u)?f.y:1.f-f.y)*lspPlaneWeight(p,sample).x;
-        value+=gLspShortAO[q]*w;total+=w;
-    }
-    value=total>1e-5f?value/total:float4(p.normal,1.f);
-    value.xyz/=max(length(value.xyz),1e-5f);
-    return value;
-}
-[numthreads(8,8,1)]
-void lspAOUpsample(uint3 id:SV_DispatchThreadID)
-{
-    uint2 pixel=id.xy;if(any(pixel>=gFrameDim)) return;
-    LspProbe p=lspLoadProbe(pixel);
-    gLspAOFull[pixel]=p.valid?lspReadAO(pixel,p):float4(0.f,0.f,0.f,1.f);
-}
-float3 lspAOMultiBounce(float3 albedo,float ao)
-{
-    float3 a=2.0404f*albedo-.3324f,b=-4.7951f*albedo+.6417f,c=2.7552f*albedo+.6903f;
-    return max(float3(ao),((ao*a+b)*ao+c)*ao);
-}
 [numthreads(64,1,1)]
 void lspScatter(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
@@ -684,19 +580,7 @@ void lspTemporal(uint3 id:SV_DispatchThreadID)
             float alpha=1.f/(1.f+frames);
             if(current.w<0.f && frames>=1.f) alpha=1.f/(1.f+4.f*frames);
             result=lerp(history,result,alpha);
-            if(gLspAOEnabled)
-            {
-                // Default AO neighborhood clamp (scale 1), followed by temporal lerp.
-                float4 mean=0.f,second=0.f;float samples=0.f;
-                for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x)
-                {
-                    uint2 q=uint2(clamp(int2(pixel)+int2(x,y),int2(0),int2(gFrameDim)-1));
-                    if(!HitInfo(gVBuffer[q]).isValid()) continue;
-                    float4 sample=gLspAOFull[q];mean+=sample;second+=sample*sample;samples+=1.f;
-            }
-            mean/=max(samples,1.f);float4 extent=sqrt(max(second/max(samples,1.f)-mean*mean,0.f));
-            ao=lerp(clamp(historyAO/weight,mean-extent,mean+extent),ao,alpha);
-            }
+            if(gLspAOEnabled) ao=lspBlendAO(pixel,historyAO/weight,ao,alpha);
         }
     }
     float newFast=saturate(min((saturate(abs(current.w)*10.f)-.2f)/.8f,.9f));

@@ -198,6 +198,7 @@ Properties RTXGIDDGI::getProperties() const
     p["comparisonLighting"] = mOptions.comparisonLighting;
     p["gatherLightingMode"] = std::string(gatherLightingModeName());
     p["kajiyaRTDGIAO"] = mOptions.kajiyaRTDGIAO;
+    p["kajiyaRTDGIAOMethod"] = std::string(mOptions.kajiyaRTDGILumenAO ? "Lumen" : "Kajiya");
     p["kajiyaRTDGITemporalPermutations"] = mOptions.kajiyaRTDGITemporalPermutations;
     p["lumenScreenProbeAO"] = mOptions.lumenScreenProbeAO;
     p["lumenScreenProbeStochasticInterpolation"] = mOptions.lumenScreenProbeStochasticInterpolation;
@@ -242,6 +243,13 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         if (name == "lumenScreenProbeStochasticInterpolation") { next.lumenScreenProbeStochasticInterpolation = value; continue; }
         if (name == "lumenScreenProbeReconstructionJitter") { next.lumenScreenProbeReconstructionJitter = value; continue; }
         if (name == "lumenScreenProbeTemporalMaxFrames") { next.lumenScreenProbeTemporalMaxFrames = value; continue; }
+        if (name == "kajiyaRTDGIAOMethod")
+        {
+            const std::string method = value;
+            FALCOR_CHECK(method == "Kajiya" || method == "Lumen", "Unknown kajiyaRTDGIAOMethod '{}'.", method);
+            next.kajiyaRTDGILumenAO = method == "Lumen";
+            continue;
+        }
         refreshLighting |= name != "showWrcCells" && name != "wrcCellsXRay" &&
                            name != "wrcCellsLod" && name != "wrcCellsOpacity";
         if (name == "worldCache") next.worldCache = value;
@@ -566,7 +574,9 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         mComparisonDirectState.reset = true;
         if (fixedDepthGather()) mResetPending = mReallocate = mWorldCacheReset = mKjReset = true;
     }
-    if (next.kajiyaRTDGIAO != mOptions.kajiyaRTDGIAO) mKajiyaRTDGI.reset = true;
+    const bool rtdgiAOChanged = next.kajiyaRTDGIAO != mOptions.kajiyaRTDGIAO ||
+        (next.kajiyaRTDGIAO && next.kajiyaRTDGILumenAO != mOptions.kajiyaRTDGILumenAO);
+    if (rtdgiAOChanged) mKajiyaRTDGI.reset = true;
     if (next.kajiyaRTDGITemporalPermutations != mOptions.kajiyaRTDGITemporalPermutations)
     {
         mKajiyaRTDGI.reset = true;
@@ -582,7 +592,7 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         mLumenScreenProbe.reset = true;
         if (next.lumenScreenProbeGather) { ++mGatherMethodEpoch; mOptionsChanged = true; }
     }
-    if ((next.kajiyaRTDGI && next.kajiyaRTDGIAO != mOptions.kajiyaRTDGIAO) ||
+    if ((next.kajiyaRTDGI && rtdgiAOChanged) ||
         (next.lumenScreenProbeGather && next.lumenScreenProbeAO != mOptions.lumenScreenProbeAO))
     {
         ++mGatherMethodEpoch;
@@ -754,7 +764,7 @@ void RTXGIDDGI::buildRayProgram(RayProgram& ray, const char* shader, const char*
     // library keeps the scene/material bridge identical across the two pipelines.
     const std::string name(entry);
     if ((name.rfind("kjRtdgi", 0) == 0 && name != "kjRtdgiValidate" && name != "kjRtdgiCandidate") ||
-        (name.rfind("lsp", 0) == 0 && name != "lspTrace" && name != "lspShortAO") || name == "fgComparisonDirect")
+        (name.rfind("lsp", 0) == 0 && name != "lspTrace") || name == "fgComparisonDirect")
     {
         ProgramDesc computeDesc;
         computeDesc.setShaderModel(ShaderModel::SM6_6);
@@ -789,7 +799,7 @@ void RTXGIDDGI::createPrograms()
         auto& l = mLumenScreenProbe;
         buildRayProgram(l.place, kRayShader, "lspPlace"); buildRayProgram(l.mark, kRayShader, "lspMark");
         buildRayProgram(l.spawn, kRayShader, "lspSpawn"); buildRayProgram(l.args, kRayShader, "lspBuildArgs"); buildRayProgram(l.screenData, kRayShader, "lspScreenData");
-        buildRayProgram(l.importance, kRayShader, "lspImportance"); buildRayProgram(l.trace, kRayShader, "lspTrace"); buildRayProgram(l.shortAO, kRayShader, "lspShortAO"); buildRayProgram(l.aoUpsample, kRayShader, "lspAOUpsample");
+        buildRayProgram(l.importance, kRayShader, "lspImportance"); buildRayProgram(l.trace, kRayShader, "lspTrace"); buildRayProgram(l.aoDepth, kRayShader, "lspAODepth"); buildRayProgram(l.shortAO, kRayShader, "lspShortAO"); buildRayProgram(l.aoUpsample, kRayShader, "lspAOUpsample");
         buildRayProgram(l.scatter, kRayShader, "lspScatter"); buildRayProgram(l.spatial, kRayShader, "lspSpatial");
         buildRayProgram(l.sh, kRayShader, "lspSH"); buildRayProgram(l.irradiance, kRayShader, "lspIrradiance"); buildRayProgram(l.integrate, kRayShader, "lspIntegrate");
         buildRayProgram(l.temporal, kRayShader, "lspTemporal");
@@ -814,6 +824,10 @@ void RTXGIDDGI::createPrograms()
         buildRayProgram(k.aoSpatial, kRayShader, "kjRtdgiAOSpatial");
         buildRayProgram(k.aoUpsample, kRayShader, "kjRtdgiAOUpsample");
         buildRayProgram(k.aoTemporal, kRayShader, "kjRtdgiAOTemporal");
+        buildRayProgram(k.lumenAODepth, kRayShader, "lspAODepth");
+        buildRayProgram(k.lumenAOTrace, kRayShader, "lspShortAO");
+        buildRayProgram(k.lumenAOUpsample, kRayShader, "lspAOUpsample");
+        buildRayProgram(k.lumenAOTemporal, kRayShader, "kjRtdgiLumenAOTemporal");
         buildRayProgram(k.reproject, kRayShader, "kjRtdgiReproject");
         buildRayProgram(k.validate, kRayShader, "kjRtdgiValidate");
         buildRayProgram(k.candidate, kRayShader, "kjRtdgiCandidate");
@@ -1344,7 +1358,7 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     }
     if (mOptions.kajiyaRTDGI)
     {
-        bindKajiyaRTDGI(root);
+        bindKajiyaRTDGI(root, ray);
         if (data.getTexture("restirDebug")) root["gRestirDebug"] = data.getTexture("restirDebug");
         if (data.getTexture("rtdgiOcclusion")) root["gKrtOcclusion"] = mOptions.kajiyaRTDGIAO ? data.getTexture("rtdgiOcclusion") : ref<Texture>();
         if (data.getTexture("mvec")) root["gMotionVectors"] = data.getTexture("mvec");
@@ -1824,6 +1838,7 @@ Properties RTXGIDDGI::getStats() const
     stats["comparisonLighting"] = fixedDepthGather();
     stats["gatherLightingMode"] = std::string(gatherLightingModeName());
     stats["kajiyaRTDGIAO"] = mOptions.kajiyaRTDGIAO;
+    stats["kajiyaRTDGIAOMethod"] = std::string(mOptions.kajiyaRTDGILumenAO ? "Lumen" : "Kajiya");
     stats["kajiyaRTDGITemporalPermutations"] = mOptions.kajiyaRTDGITemporalPermutations;
     stats["lumenScreenProbeAO"] = mOptions.lumenScreenProbeAO;
     stats["lumenScreenProbeFrame"] = mLumenScreenProbe.frame;
@@ -1871,7 +1886,7 @@ Properties RTXGIDDGI::getStats() const
     uint64_t rtdgiPixels = uint64_t(mKajiyaRTDGI.dim.x) * mKajiyaRTDGI.dim.y;
     uint64_t rtdgiHalfPixels = uint64_t((mKajiyaRTDGI.dim.x+1u)/2u) * ((mKajiyaRTDGI.dim.y+1u)/2u);
     stats["kajiyaRTDGIAllocatedBufferBytes"] = 0ull;
-    stats["kajiyaRTDGIAllocatedTextureBytes"] = mKajiyaRTDGI.allocatedTextureBytes;
+    stats["kajiyaRTDGIAllocatedTextureBytes"] = mKajiyaRTDGI.allocatedTextureBytes + mKajiyaRTDGI.lumenAOBytes;
     stats["kajiyaRTDGIHalfWidth"] = (mKajiyaRTDGI.dim.x + 1u) / 2u;
     stats["kajiyaRTDGIHalfHeight"] = (mKajiyaRTDGI.dim.y + 1u) / 2u;
     stats["commonScaleDiagnostics"] = mOptions.commonScaleDiagnostics;
@@ -2145,7 +2160,7 @@ bool RTXGIDDGI::renderFinalGatherModeUI(Gui::Widgets& gather, Properties& proper
     if (mode == uint32_t(FinalGatherMode::LumenScreenProbeGather))
     {
         bool ao = mOptions.lumenScreenProbeAO;
-        if (gather.checkbox("Ambient occlusion (hardware RT)", ao)) properties["lumenScreenProbeAO"] = ao;
+        if (gather.checkbox("Ambient occlusion (screen space)", ao)) properties["lumenScreenProbeAO"] = ao;
         bool fourProbes = !mOptions.lumenScreenProbeStochasticInterpolation;
         if (gather.checkbox("Four-probe interpolation", fourProbes)) properties["lumenScreenProbeStochasticInterpolation"] = !fourProbes;
         gather.tooltip("Blend four neighboring probes instead of randomly choosing one. Adds texture reads, no extra rays.");
@@ -2161,6 +2176,13 @@ bool RTXGIDDGI::renderFinalGatherModeUI(Gui::Widgets& gather, Properties& proper
     {
         bool ao = mOptions.kajiyaRTDGIAO;
         if (gather.checkbox("Ambient occlusion (screen space)", ao)) properties["kajiyaRTDGIAO"] = ao;
+        if (ao)
+        {
+            uint32_t method = mOptions.kajiyaRTDGILumenAO ? 1u : 0u;
+            const Gui::DropdownList methods = {{0, "Kajiya (reconstruction)"}, {1, "Lumen (short-range)"}};
+            if (gather.dropdown("AO method", methods, method)) properties["kajiyaRTDGIAOMethod"] = method ? "Lumen" : "Kajiya";
+            gather.tooltip("Kajiya guides reuse and filtering. Lumen applies short-range visibility to filtered diffuse GI only.");
+        }
         bool permutations = mOptions.kajiyaRTDGITemporalPermutations;
         if (gather.checkbox("Temporal neighbor reuse", permutations)) properties["kajiyaRTDGITemporalPermutations"] = permutations;
         gather.tooltip("Kajiya's original permutation reuse. Disable to use only reprojected center history: can reduce darkening, but may increase noise.");

@@ -43,6 +43,66 @@ Kernel/layout evidence map: native `fullres_reproject` ↔ `kjRtdgiReproject`; `
 
 AO is **ambient visibility**, not occlusion fraction: open flat horizon integrates to approximately1; narrowing both hemispheric arcs reduces it. The historical input name `rtdgiOcclusion` is retained but its documented units are visibility, open=1. Optional full-resolution input overrides internal AO; the factory always uses the actual internal producer, not constant guidance.
 
+### Selectable AO in RTDGI
+
+With **Ambient occlusion (screen space)** enabled, **AO method** selects one of two paths.
+The script property `kajiyaRTDGIAOMethod` accepts `"Kajiya"` (default) or `"Lumen"`.
+The existing `kajiyaRTDGIAO` switch bypasses both paths when off.
+Changing the active method invalidates RTDGI history and external accumulation.
+
+- **Kajiya (reconstruction)** keeps the native visibility guide described below.
+- **Lumen (short-range)** uses the same half-resolution depth, horizon search,
+  plane-aware upsampling, neighborhood clamp and multibounce AO functions as
+  Screen Probe Gather in `LumenShortRangeAO.slang`. The native guide is set to
+  one. AO modulates filtered diffuse GI once, leaving direct light, emission
+  and reservoir feedback alone. An external visibility input overrides the
+  internal visibility at composition.
+
+The adapter uses RTDGI's motion and depth-tested reprojection taps, a separate
+per-pixel history capped at 32 frames and the existing R8 visibility output.
+It has no probe hit-motion signal. The Screen Probe Gather AO setting is independent.
+The local Sponza comparison with PT error maps is in `docs/RTDGI-AO-Methods.md`.
+
+### AO signal and visible darkening (2026-12-14)
+
+Native Kajiya uses AO as a guide for reservoir spatial reuse, near/far Resolve and
+the final spatial filter. There is no final `GI *= AO` in its composite. This port
+preserves that behavior. The Lumen Screen Probe AO switch has a different role:
+its separately filtered visibility is applied to GI with the multibounce AO
+approximation. Equal switch states do not imply equal AO compositing.
+
+`tests/ddgi/rtdgi_ao_diagnostics.py` reads the existing `krtAO`/`lspAO` diagnostic
+textures directly, including R8 UNORM conversion, and captures AO-on/off lighting.
+Set `RTDGI_AO_OUTPUT` to a new directory; optional `RTDGI_AO_MODE` selects
+`KajiyaRTDGI` (default) or `LumenScreenProbeGather`, and `RTDGI_AO_SCENES` selects
+`plane,contact,sponza`. The embedded Python can use the existing cp310 NumPy in
+`build/parity-python` through `FG_PT_PYTHON_PATH`. Run the corresponding
+`check_rtdgi_ao_diagnostics.py` against the output directory.
+
+SponzaLambert, 640x360, FixedDepth lighting without an external cache, 256 warmup
+frames plus a 24-frame mean per switch state:
+
+| Quantity | Kajiya RTDGI | Lumen Screen Probe |
+|---|---:|---:|
+| Mean AO visibility (1=open) | 0.853 | 0.937 |
+| Minimum temporal-mean visibility | 0.104 | 0.241 |
+| Fraction of valid pixels with visibility <0.75 | 20.6% | 5.0% |
+| Indirect luminance change, AO on vs off | +0.64% | -6.18% |
+| Total luminance change, AO on vs off | +0.064% | -0.852% |
+
+The RTDGI signal detects substantial occlusion, while its effect on final image
+luminance is small in this test. Its Resolve near-field mean drops from 0.001808
+to 0.001194, while far-field mean rises from 0.012553 to 0.012851. Guide-dependent
+reuse and filtering mean that enabling AO does not enforce monotonic darkening.
+These static switch measurements are not PT accuracy claims or a universal
+strength ranking. No PT was rendered and no strength multiplier was added.
+
+Records: `build/rtdgi-ao-diagnosis-20261214-03/checked.json` and
+`build/lsp-ao-diagnosis-20261214-02/checked.json`. The flat-plane control has
+mean visibility 0.980 and near-zero lighting change; the contact blocker also
+produces nontrivial AO. No missing AO binding or reversed visibility convention
+was found in this audit; native-versus-port pixel equivalence remains untested.
+
 ## Radiance contract and screen feedback
 
 All recursive values are physical, unexposed linear radiance; `gIntensity` applies only when writing display indirect. Reservoir radiance is B outgoing radiance. Original unit proposal normalization is retained in the reservoir; full-resolution resolve supplies `2*cos(theta)` for uniform-hemisphere integration of incident radiance divided by pi.

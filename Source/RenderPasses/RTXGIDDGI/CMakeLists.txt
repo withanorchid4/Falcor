@@ -57,6 +57,7 @@ target_sources(RTXGIDDGI PRIVATE
     FixedDepthComparison.slang
     LumenScreenProbeGather.cpp
     LumenScreenProbeGather.slang
+    LumenShortRangeAO.slang
     ScreenProbeGather.slang
     UnifiedFinalGather.slang
     RTXGIDDGI.rt.slang

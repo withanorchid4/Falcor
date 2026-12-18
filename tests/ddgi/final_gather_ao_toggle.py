@@ -22,6 +22,7 @@ sceneBuilder.addMeshInstance(sceneBuilder.addNode('Blocker',Transform(translatio
     m.clock.pause();m.scene.animated=False
     p=g.getPass('GI');p.set_properties({'gatherRayStats':True})
     assert p.properties['lumenScreenProbeAO'] and p.properties['kajiyaRTDGIAO']
+    assert p.properties['kajiyaRTDGIAOMethod']=='Kajiya'
     def save(tag,frames):
         for _ in range(frames):renderFrame()
         stats=dict(p.stats);props=dict(p.properties)
@@ -29,7 +30,8 @@ sceneBuilder.addMeshInstance(sceneBuilder.addNode('Blocker',Transform(translatio
         mask=stats['lumenScreenProbeStageMask'] if stats['lumenScreenProbeGather'] else stats['kajiyaRTDGIStageMask']
         expected=131071 if enabled else 32767 if stats['lumenScreenProbeGather'] else 123391
         assert mask==expected,(tag,mask,expected)
-        assert stats['gatherOcclusionRays']>0 if stats['lumenScreenProbeGather'] and enabled else stats['gatherOcclusionRays']==0
+        # Both mature FG paths now use screen-space AO, with no AO RT rays.
+        assert stats['gatherOcclusionRays']==0
         m.frameCapture.outputDir=str(OUT);m.frameCapture.baseFilename=tag;m.frameCapture.captureAllOutputs=False;m.frameCapture.capture()
         records.append({'tag':tag,'properties':props,'stats':stats})
         (OUT/'progress.json').write_text(json.dumps(records,indent=2))
@@ -46,11 +48,23 @@ sceneBuilder.addMeshInstance(sceneBuilder.addNode('Blocker',Transform(translatio
         frame=p.stats['lumenScreenProbeFrame'] if prefix=='lumen' else p.stats['kajiyaRTDGIFrame']
         assert frame==1,(prefix,'AO history not reset',frame)
         save(prefix+'-restore',48)
+        if prefix=='kajiya':
+            for method in ('Lumen','Kajiya'):
+                epoch=int(p.stats['gatherMethodEpoch'])
+                p.set_properties({'kajiyaRTDGIAOMethod':method})
+                save('method-'+method+'-first',1)
+                assert p.stats['kajiyaRTDGIFrame']==1 and p.stats['gatherMethodEpoch']>epoch
+                assert p.stats['kajiyaRTDGIAOMethod']==method
+                p.set_properties({'kajiyaRTDGIAOMethod':p.properties['kajiyaRTDGIAOMethod']})
+                save('method-'+method,48)
+                assert p.stats['kajiyaRTDGIFrame']==49
         p.set_properties({key:False})
     p.set_properties({'finalGatherMode':'LumenScreenProbeGather'});save('lumen-return-off',8)
     assert not p.properties['lumenScreenProbeAO'] and not p.properties['kajiyaRTDGIAO']
     # Round-trip preserves each independent setting.
+    p.set_properties({'kajiyaRTDGIAOMethod':'Lumen'})
     p.set_properties(dict(p.properties));save('roundtrip-off',2)
+    assert p.properties['kajiyaRTDGIAOMethod']=='Lumen' and not p.properties['kajiyaRTDGIAO']
     (OUT/'complete.json').write_text(json.dumps(records,indent=2))
 except BaseException:
     (OUT/'failure.txt').write_text(traceback.format_exc());exit(1);raise

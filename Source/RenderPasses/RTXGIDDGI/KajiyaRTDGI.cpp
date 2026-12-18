@@ -58,6 +58,23 @@ void RTXGIDDGI::prepareKajiyaRTDGI(RenderContext* context, uint2 dim)
         k.velocity = texture(dim, ResourceFormat::RGBA16Float, 8);
         k.reset = true;
     }
+    // Allocate only the extra AO images. RTDGI never needs a probe atlas or probe lighting history.
+    if (mOptions.kajiyaRTDGIAO && mOptions.kajiyaRTDGILumenAO &&
+        (!k.lumenFullAO || k.lumenFullAO->getWidth() != dim.x || k.lumenFullAO->getHeight() != dim.y))
+    {
+        if (!k.lumenNoise)
+            k.lumenNoise = Texture::createFromFile(mpDevice, getRuntimeDirectory()/"data/worldcache/ue_vec2_128x128x64.png", false, false);
+        FALCOR_CHECK(k.lumenNoise && k.lumenNoise->getWidth() == 128 && k.lumenNoise->getHeight() == 8192,
+            "Lumen short-range AO requires 128x128x64 Vec2 blue noise.");
+        const uint2 half = (dim + uint2(1)) / 2u;
+        k.lumenDepth = mpDevice->createTexture2D(half.x, half.y, ResourceFormat::R32Float, 1, 1, nullptr, flags);
+        k.lumenShortAO = mpDevice->createTexture2D(half.x, half.y, ResourceFormat::RGBA16Float, 1, 1, nullptr, flags);
+        k.lumenFullAO = mpDevice->createTexture2D(dim.x, dim.y, ResourceFormat::RGBA16Float, 1, 1, nullptr, flags);
+        for (auto& history : k.lumenAOHistory)
+            history = mpDevice->createTexture2D(dim.x, dim.y, ResourceFormat::RG16Float, 1, 1, nullptr, flags);
+        k.lumenAOBytes = uint64_t(half.x) * half.y * 12u + uint64_t(dim.x) * dim.y * 16u;
+        k.reset = true;
+    }
     if (k.reset)
     {
         k.valid = false; k.frame = 0; k.ping = 0; ++k.resets; k.reset = false;
@@ -78,12 +95,15 @@ void RTXGIDDGI::prepareKajiyaRTDGI(RenderContext* context, uint2 dim)
     k.stageMask = 0;
 }
 
-void RTXGIDDGI::bindKajiyaRTDGI(const ShaderVar& root)
+void RTXGIDDGI::bindKajiyaRTDGI(const ShaderVar& root, const RayProgram& program)
 {
     auto& k = mKajiyaRTDGI;
     auto cb = root["KajiyaRTDGICB"];
     cb["gKrtDim"] = k.dim; cb["gKrtHalfDim"] = (k.dim + uint2(1)) / 2u;
-    cb["gKrtAOEnabled"] = mOptions.kajiyaRTDGIAO;
+    const bool lumenAO = mOptions.kajiyaRTDGIAO && mOptions.kajiyaRTDGILumenAO;
+    const bool nativeAO = mOptions.kajiyaRTDGIAO && !lumenAO;
+    cb["gKrtAOEnabled"] = nativeAO;
+    cb["gKrtLumenAO"] = lumenAO;
     cb["gKrtTemporalPermutations"] = mOptions.kajiyaRTDGITemporalPermutations;
     cb["gKrtFrame"] = k.frame; cb["gKrtValid"] = k.valid; cb["gKrtPass"] = k.pass;
     cb["gKrtViewProj"] = mpScene->getCamera()->getViewProjMatrix();
@@ -114,9 +134,27 @@ void RTXGIDDGI::bindKajiyaRTDGI(const ShaderVar& root)
     root["gKrtMoments"] = k.moments[read]; root["gKrtMomentsOut"] = k.moments[write];
     root["gKrtReprojected"] = k.reprojected; root["gKrtResolved"] = k.resolved; root["gKrtFiltered"] = k.filtered;
     root["gKrtSpatialFiltered"] = k.spatialFiltered;
-    root["gKrtAORaw"] = mOptions.kajiyaRTDGIAO ? k.aoRaw : ref<Texture>(); root["gKrtAOFiltered"] = mOptions.kajiyaRTDGIAO ? k.aoFiltered : ref<Texture>();
-    root["gKrtAOFull"] = mOptions.kajiyaRTDGIAO ? k.aoFull : ref<Texture>(); root["gKrtAOFinal"] = mOptions.kajiyaRTDGIAO ? k.aoFinal : ref<Texture>();
-    root["gKrtAOHistory"] = mOptions.kajiyaRTDGIAO ? k.aoHistory[read] : ref<Texture>(); root["gKrtAOHistoryOut"] = mOptions.kajiyaRTDGIAO ? k.aoHistory[write] : ref<Texture>();
+    root["gKrtAORaw"] = nativeAO ? k.aoRaw : ref<Texture>();
+    root["gKrtAOFiltered"] = nativeAO ? k.aoFiltered : ref<Texture>();
+    root["gKrtAOFull"] = nativeAO ? k.aoFull : ref<Texture>();
+    root["gKrtAOFinal"] = mOptions.kajiyaRTDGIAO ? k.aoFinal : ref<Texture>();
+    root["gKrtAOHistory"] = nativeAO ? k.aoHistory[read] : ref<Texture>();
+    root["gKrtAOHistoryOut"] = nativeAO ? k.aoHistory[write] : ref<Texture>();
+    // Falcor prepares even unused bound UAVs. Keep AO intermediates out of
+    // the reservoir and GI passes, which only need the final visibility.
+    if (&program == &k.lumenAODepth || &program == &k.lumenAOTrace)
+        root["gLspAODepth"] = k.lumenDepth;
+    if (&program == &k.lumenAOTrace || &program == &k.lumenAOUpsample)
+        root["gLspShortAO"] = k.lumenShortAO;
+    if (&program == &k.lumenAOTrace)
+        root["gLspBlueNoise"] = k.lumenNoise;
+    if (&program == &k.lumenAOUpsample || &program == &k.lumenAOTemporal)
+        root["gLspAOFull"] = k.lumenFullAO;
+    if (&program == &k.lumenAOTemporal)
+    {
+        root["gKrtLumenAOHistory"] = k.lumenAOHistory[read];
+        root["gKrtLumenAOOut"] = k.lumenAOHistory[write];
+    }
     root["gKrtReprojection"] = k.reprojection;
     root["gKrtInvalidityHistory"] = k.invalidity[read]; root["gKrtInvalidityOut"] = k.invalidity[write];
 }
@@ -152,9 +190,20 @@ void RTXGIDDGI::executeKajiyaRTDGI(RenderContext* context, const RenderData& dat
     { FALCOR_PROFILE(context, "KajiyaRTDGIBridge"); dispatch(k.bridge, k.dim, 15); }
     { FALCOR_PROFILE(context, "KajiyaRTDGIReprojectionMap"); dispatch(k.reprojectionMap, k.dim, 13); }
     if (mOptions.kajiyaRTDGIAO)
-    { FALCOR_PROFILE(context, "KajiyaRTDGIAO");
-      dispatch(k.aoTrace, half, 9); dispatch(k.aoSpatial, half, 10);
-      dispatch(k.aoUpsample, k.dim, 11); dispatch(k.aoTemporal, k.dim, 12); }
+    {
+        if (mOptions.kajiyaRTDGILumenAO)
+        {
+            FALCOR_PROFILE(context, "KajiyaRTDGILumenAO");
+            dispatch(k.lumenAODepth, half, 9); dispatch(k.lumenAOTrace, half, 10);
+            dispatch(k.lumenAOUpsample, k.dim, 11); dispatch(k.lumenAOTemporal, k.dim, 12);
+        }
+        else
+        {
+            FALCOR_PROFILE(context, "KajiyaRTDGIAO");
+            dispatch(k.aoTrace, half, 9); dispatch(k.aoSpatial, half, 10);
+            dispatch(k.aoUpsample, k.dim, 11); dispatch(k.aoTemporal, k.dim, 12);
+        }
+    }
     { FALCOR_PROFILE(context, "KajiyaRTDGIReproject"); dispatch(k.reproject, k.dim, 0); }
     { FALCOR_PROFILE(context, "KajiyaRTDGIValidate"); dispatch(k.validate, half, 1); }
     { FALCOR_PROFILE(context, "KajiyaRTDGICandidate"); dispatch(k.candidate, half, 2); }

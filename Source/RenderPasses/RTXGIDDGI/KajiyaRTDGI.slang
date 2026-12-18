@@ -35,11 +35,16 @@ cbuffer KajiyaRTDGICB
     uint gKrtPass;
     bool gKrtValid;
     bool gKrtAOEnabled;
+    bool gKrtLumenAO;
     bool gKrtTemporalPermutations;
     float4x4 gKrtViewProj;
     float4x4 gKrtPreviousViewProj;
     float4x4 gKrtPreviousView;
 }
+uint lspAOFrame() { return gKrtFrame; }
+#include "LumenShortRangeAO.slang"
+Texture2D<float2> gKrtLumenAOHistory;
+RWTexture2D<float2> gKrtLumenAOOut;
 // Register-local view only. Persistent state lives exclusively in native typed
 // images. Surface is the stream receiver, not the selected ray's source.
 struct KrtSample
@@ -983,6 +988,43 @@ void kjRtdgiAOTemporal(uint2 dispatchPixel : SV_DispatchThreadID)
     gKrtAOHistoryOut[p]=result;
     gKrtAOFinal[p]=saturate(result);
 }
+// Reuse the RTDGI motion and depth-tested tap mask. Probe lighting (including
+// its moving-hit signal) is unavailable here, so track the AO age per pixel.
+[shader("compute")]
+[numthreads(8,8,1)]
+void kjRtdgiLumenAOTemporal(uint2 p : SV_DispatchThreadID)
+{
+    if (!krtInside(int2(p),gKrtDim)) return;
+    float4 current = gLspAOFull[p];
+    float visibility = current.w, age = 0.f;
+    float4 reproj = gKrtReprojection[p];
+    uint mask = uint(reproj.z * 15.f + .5f);
+    if (gKrtValid && mask != 0u && reproj.w >= 0.f)
+    {
+        float2 uv = (float2(p) + .5f) / float2(gKrtDim) + reproj.xy;
+        float2 coord = uv * float2(gKrtDim) - .5f, f = frac(coord);
+        int2 base = int2(floor(coord));
+        float2 history = 0.f;
+        float weight = 0.f;
+        for (uint i = 0; i < 4u; ++i)
+        {
+            int2 q = base + int2(i & 1u, i >> 1u);
+            if ((mask & (1u << i)) == 0u || !krtInside(q,gKrtDim)) continue;
+            float w = ((i & 1u) ? f.x : 1.f-f.x) * ((i & 2u) ? f.y : 1.f-f.y);
+            history += gKrtLumenAOHistory[q] * w;
+            weight += w;
+        }
+        if (weight > 1e-5f)
+        {
+            history /= weight;
+            age = min(history.y + 1.f, 32.f);
+            visibility = lspBlendAO(p,float4(0.f,0.f,0.f,history.x),current,rcp(1.f+age)).w;
+        }
+    }
+    // Every pixel is overwritten, including background. Reset frames never read old history.
+    gKrtLumenAOOut[p] = float2(visibility,age);
+    gKrtAOFinal[p] = saturate(visibility);
+}
 float3 krtCrunch(float3 v) { return v/(max(v.x,max(v.y,v.z))+1.f); }
 float3 krtUncrunch(float3 v) { return v/max(1e-6f,1.f-max(v.x,max(v.y,v.z))); }
 [shader("compute")]
@@ -1021,6 +1063,17 @@ void kjRtdgiComposite(uint2 p : SV_DispatchThreadID)
     if(!krtInside(int2(p),gKrtDim)||gKrtDepth[p]==0.f) return;
     float3 gi=gKrtSpatialFiltered[p].xyz; // Mandatory native RGBA16 output boundary.
     float3 albedo=krtUnpackColor(asuint(gKrtPackedNormal[p].x));
+    // The Lumen alternative disables the native AO guide and attenuates
+    // filtered GI once. Direct light, emission and GI feedback are unchanged.
+    if (gKrtLumenAO)
+    {
+#if KAJIYA_RTDGI_OCCLUSION
+        float visibility = saturate(gKrtOcclusion[p]);
+#else
+        float visibility = gKrtAOFinal[p];
+#endif
+        gi *= lspAOMultiBounce(min(albedo,.5f),visibility);
+    }
     float3 indirect=gi*albedo*gIntensity;
     float3 direct=gOutputColor[p].xyz;
     gOutputColor[p]=float4(direct+indirect,1.f);

@@ -1,5 +1,6 @@
 param(
     [string]$Scene = '',
+    [switch]$FloorMirror,
     [ValidateSet('vulkan', 'd3d12')]
     [string]$Device = 'd3d12',
     [ValidateSet('PathTracer', 'Probe', 'DDGI', 'DDGI-KajiyaRTDGI', 'LumenScreenProbe', 'WorldCache', 'SHaRC', 'Kajiya', 'Kajiya-RTDGI', 'SurfelGI')]
@@ -10,6 +11,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$ueScenes = @('SponzaUE', 'SponzaUELambert')
 
 # With no scene supplied, use this as the single interactive entry point.
 if (-not $PSBoundParameters.ContainsKey('Scene')) {
@@ -23,7 +25,7 @@ if (-not $PSBoundParameters.ContainsKey('Scene')) {
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false
     $form.MinimizeBox = $false
-    $form.ClientSize = New-Object System.Drawing.Size(380, 190)
+    $form.ClientSize = New-Object System.Drawing.Size(380, 218)
 
     $sceneLabel = New-Object System.Windows.Forms.Label
     $sceneLabel.Text = 'Scene'
@@ -39,6 +41,7 @@ if (-not $PSBoundParameters.ContainsKey('Scene')) {
     [void]$sceneBox.Items.Add('Arcade')
     [void]$sceneBox.Items.Add('Bistro')
     [void]$sceneBox.Items.Add('Sponza')
+    $sceneBox.Items.AddRange($ueScenes)
     [void]$sceneBox.Items.Add('SponzaLambert')
     [void]$sceneBox.Items.Add('EmeraldSquare')
     [void]$sceneBox.Items.Add('EmeraldSquareLambert')
@@ -75,15 +78,42 @@ if (-not $PSBoundParameters.ContainsKey('Scene')) {
     $rendererBox.Size = New-Object System.Drawing.Size(240, 28)
     $form.Controls.Add($rendererBox)
 
+    $mirrorBox = New-Object System.Windows.Forms.CheckBox
+    $mirrorBox.Text = 'Floor mirror'
+    $mirrorBox.Location = New-Object System.Drawing.Point(110, 94)
+    $mirrorBox.AutoSize = $true
+    $mirrorBox.Checked = $FloorMirror.IsPresent
+    $mirrorBox.Tag = $PSBoundParameters.ContainsKey('FloorMirror')
+    $mirrorBox.Add_Click({ $mirrorBox.Tag = $true })
+    $form.Controls.Add($mirrorBox)
+
     $note = New-Object System.Windows.Forms.Label
     $note.Text = 'Kajiya-RTDGI: Kajiya cache + temporal final gather.'
-    $note.Location = New-Object System.Drawing.Point(20, 98)
+    $note.Location = New-Object System.Drawing.Point(20, 124)
     $note.Size = New-Object System.Drawing.Size(340, 36)
     $form.Controls.Add($note)
+    # Pick the matched default on scene changes until the user chooses a renderer.
+    $rendererBox.Tag = $PSBoundParameters.ContainsKey('Renderer')
+    $rendererBox.Add_SelectionChangeCommitted({ $rendererBox.Tag = $true })
+    $defaultNote = $note.Text
+    $sceneBox.Add_SelectedIndexChanged({
+        $matched = $sceneBox.SelectedItem -in $ueScenes
+        if (!$mirrorBox.Tag) { $mirrorBox.Checked = $sceneBox.SelectedItem -eq 'SponzaUE' }
+        if (!$rendererBox.Tag) {
+            $rendererBox.SelectedItem = if ($matched) { 'WorldCache' } else { $defaultRenderer }
+        }
+        $note.Text = if ($sceneBox.SelectedItem -eq 'SponzaUELambert') {
+            'Lambert surfaces, optional floor mirror. All renderers use 0 EV.'
+        } elseif ($matched) {
+            'UE lighting. Select PT_ZeroEV in Active Graph for equal exposure.'
+        } else {
+            $defaultNote
+        }
+    })
 
     $launchButton = New-Object System.Windows.Forms.Button
     $launchButton.Text = 'Launch'
-    $launchButton.Location = New-Object System.Drawing.Point(190, 140)
+    $launchButton.Location = New-Object System.Drawing.Point(190, 168)
     $launchButton.Size = New-Object System.Drawing.Size(75, 30)
     $launchButton.DialogResult = [System.Windows.Forms.DialogResult]::OK
     $form.Controls.Add($launchButton)
@@ -91,7 +121,7 @@ if (-not $PSBoundParameters.ContainsKey('Scene')) {
 
     $cancelButton = New-Object System.Windows.Forms.Button
     $cancelButton.Text = 'Cancel'
-    $cancelButton.Location = New-Object System.Drawing.Point(275, 140)
+    $cancelButton.Location = New-Object System.Drawing.Point(275, 168)
     $cancelButton.Size = New-Object System.Drawing.Size(75, 30)
     $cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $form.Controls.Add($cancelButton)
@@ -100,14 +130,21 @@ if (-not $PSBoundParameters.ContainsKey('Scene')) {
     if ($form.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { exit 0 }
     $Scene = [string]$sceneBox.SelectedItem
     $Renderer = [string]$rendererBox.SelectedItem
+    $FloorMirror = $mirrorBox.Checked
+} elseif (!$PSBoundParameters.ContainsKey('FloorMirror')) {
+    $FloorMirror = $Scene -eq 'SponzaUE'
 }
 
-$availableScenes = @('Room', 'Cornell', 'CornellLambert', 'Arcade', 'Bistro', 'Sponza', 'SponzaLambert', 'EmeraldSquare', 'EmeraldSquareLambert', 'BreakfastRoom', 'WhiteRoom', 'WoodenStaircase')
+$availableScenes = @('Room', 'Cornell', 'CornellLambert', 'Arcade', 'Bistro', 'Sponza', 'SponzaLambert', 'EmeraldSquare', 'EmeraldSquareLambert', 'BreakfastRoom', 'WhiteRoom', 'WoodenStaircase') + $ueScenes
 if ($Scene -notin $availableScenes) {
     throw "Unknown scene '$Scene'. Available scenes: $($availableScenes -join ', ')."
 }
 
-if ($Renderer -in @('DDGI', 'DDGI-KajiyaRTDGI', 'LumenScreenProbe', 'WorldCache', 'SHaRC', 'Kajiya', 'Kajiya-RTDGI', 'SurfelGI')) {
+$isUEScene = $Scene -in $ueScenes
+if ($isUEScene -and $PSBoundParameters.ContainsKey('Scene') -and !$PSBoundParameters.ContainsKey('Renderer')) {
+    $Renderer = 'WorldCache'
+}
+if ($isUEScene -or $Renderer -in @('DDGI', 'DDGI-KajiyaRTDGI', 'LumenScreenProbe', 'WorldCache', 'SHaRC', 'Kajiya', 'Kajiya-RTDGI', 'SurfelGI')) {
     if ($PSBoundParameters.ContainsKey('Device') -and $Device -ne 'd3d12') {
         throw "$Renderer requires D3D12 in this integration. Use -Device d3d12 or omit -Device."
     }
@@ -137,11 +174,35 @@ public static extern uint QueryDosDevice(string name, System.Text.StringBuilder 
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the F: project alias.' }
 }
 
-$executable = 'F:\build\windows-vs2022\bin\Release\Mogwai.exe'
+$bin = 'F:\build\windows-vs2022\bin\Release'
+$width = '1280'
+$height = '720'
+if ($isUEScene) {
+    $width = '1436'
+    $height = '850'
+}
+# The same World Cache plugin serves every D3D12 preview. Prefer a newer
+# side-by-side build when the main DLL is locked by a running Mogwai.
+if ($Device -eq 'd3d12') {
+    $preview = 'F:\build\SponzaUE\Release'
+    $newer = $false
+    $compatible = $true
+    foreach ($file in 'Mogwai.exe', 'plugins\RTXGIDDGI.dll', 'plugins\ToneMapper.dll') {
+        $alternate = Get-Item -LiteralPath "$preview\$file" -ErrorAction SilentlyContinue
+        $regular = Get-Item -LiteralPath "$bin\$file" -ErrorAction SilentlyContinue
+        if (!$alternate -or ($regular -and $alternate.LastWriteTimeUtc -lt $regular.LastWriteTimeUtc)) {
+            $compatible = $false
+            break
+        }
+        if (!$regular -or $alternate.LastWriteTimeUtc -gt $regular.LastWriteTimeUtc) { $newer = $true }
+    }
+    if ($compatible -and $newer) { $bin = $preview }
+}
+$executable = "$bin\Mogwai.exe"
 if (-not (Test-Path -LiteralPath $executable)) {
     throw 'Mogwai.exe was not found. Build the Release configuration first.'
 }
-if ($Device -eq 'd3d12' -and -not (Test-Path -LiteralPath 'F:\build\windows-vs2022\bin\Release\plugins\Surfel.dll')) {
+if ($Device -eq 'd3d12' -and -not (Test-Path -LiteralPath "$bin\plugins\Surfel.dll")) {
     throw 'Surfel.dll was not found. Reconfigure CMake and build the Release Surfel target before using GIPreview.'
 }
 
@@ -152,6 +213,8 @@ $scenes = @{
     Arcade = 'F:\media\Arcade\Arcade.pyscene'
     Bistro = 'F:\media\ORCA_Bistro\Bistro_v5_2\BistroExterior.pyscene'
     Sponza = 'F:\scripts\scenes\Sponza.pyscene'
+    SponzaUE = 'F:\scripts\scenes\SponzaUE.pyscene'
+    SponzaUELambert = 'F:\scripts\scenes\SponzaUELambert.pyscene'
     SponzaLambert = 'F:\scripts\scenes\SponzaLambert.pyscene'
     EmeraldSquare = 'F:\scripts\scenes\EmeraldSquare.pyscene'
     EmeraldSquareLambert = 'F:\scripts\scenes\EmeraldSquareLambert.pyscene'
@@ -159,10 +222,22 @@ $scenes = @{
     WhiteRoom = 'F:\scripts\scenes\WhiteRoom.pyscene'
     WoodenStaircase = 'F:\scripts\scenes\WoodenStaircase.pyscene'
 }
+# A locally staged ORCA download can be used without changing Packman's shared media folder.
+$localBistro = 'F:\build\scene-import\ORCA_Bistro\Bistro_v5_2\BistroExterior.pyscene'
+if (!(Test-Path -LiteralPath $scenes.Bistro) -and (Test-Path -LiteralPath $localBistro)) {
+    $scenes.Bistro = $localBistro
+}
 $env:FALCOR_MEDIA_FOLDERS = 'F:\media'
 $env:FALCOR_SCENE_FOLDER = 'F:\media'
 $env:FALCOR_START_RENDERER = $Renderer
 $env:FALCOR_START_SCENE = $Scene
+$env:FALCOR_PREVIEW_SCENE = $scenes[$Scene]
+# The original SponzaUE file already includes its mirror. All other
+# scene files are mirror-free. The variant inverts this one choice.
+$sceneFile = $scenes[$Scene]
+if ($FloorMirror.IsPresent -ne ($Scene -eq 'SponzaUE')) {
+    $sceneFile = 'F:\scripts\scenes\PreviewFloorMirror.pyscene'
+}
 $env:PROBE_GI_MODE = $Mode
 $env:PROBE_GI_SAMPLES = [string]$Samples
 $env:PROBE_GI_REVISION = $Revision
@@ -179,10 +254,10 @@ $graphScript = if ($Device -eq 'd3d12') {
 $launchArguments = @(
     '--device-type', $Device,
     '--script', ('F:\scripts\' + $graphScript),
-    '--scene', $scenes[$Scene],
-    '--width', '1280', '--height', '720',
+    '--scene', $sceneFile,
+    '--width', $width, '--height', $height,
     '--logfile', ('F:\build\windows-vs2022\preview-' + $Scene + '.log')
 )
 
 Start-Process -FilePath $executable -ArgumentList $launchArguments `
-    -WorkingDirectory 'F:\build\windows-vs2022\bin\Release' -WindowStyle Normal
+    -WorkingDirectory $bin -WindowStyle Normal

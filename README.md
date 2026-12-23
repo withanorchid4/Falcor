@@ -93,6 +93,34 @@ Falcor ships with the following NVIDIA RTX SDKs:
 
 Note that these SDKs are not under the same license as Falcor, see [LICENSE.md](LICENSE.md) for details.
 
+## SponzaUE 与 SponzaUELambert
+
+运行 `run-falcor.cmd`，选择场景和初始 Renderer。进入 Mogwai 后，在 **Active Graph** 里选择 `RTXGIDDGI`、`LumenWorldCache`、`SHaRC` 或 `Kajiya`，再展开 DDGI 或 WorldCache 的 **Final gather → Mode**，切换 Traditional FG、Kajiya RTDGI、Screen Probe Gather 或 Lumen Screen Probe Gather。启动器里的 `LumenScreenProbe` 是 WorldCache 搭配 Lumen Screen Probe Gather 的快捷入口。
+
+两场景共用 UE 相机、太阳光和 0.588 漫反射底色系数，采用 Gamma 2.2 显示。`SponzaUE` 默认 PT 显示补偿为 +0.75 EV，等曝光比较请选 `PT_ZeroEV`。`SponzaUELambert` 的原场景材质为纯漫反射，所有入口使用 0 EV。
+
+## LumenWorldCache 漫反射命中点着色
+
+在 **Final gather** 中将 **Hit source** 设为 **Shared cache lighting**，再选择 **Diffuse hit lighting**。四种 FG 共用这项设置，镜面射线仍由 **Hit lighting for reflections** 单独控制。
+
+| 模式 | 漫反射射线命中表面后的处理 |
+| --- | --- |
+| Cache Only | 读取缓存中的完整光照。SponzaUE 和 SponzaUELambert 默认使用此模式。 |
+| Near Hit Lighting | 从可见表面到命中点的距离不超过阈值时，现场计算直接光和阴影，加入自发光与缓存间接光。更远的命中读取完整缓存。 |
+| Always Hit Lighting | 所有有效命中都现场计算直接光和阴影，加入自发光与缓存间接光。 |
+
+选中 **Near Hit Lighting** 后，调节 **Near hit distance** 下的 **Cells**。距离以最细网格宽度为单位，面板同时显示米数。首次从默认配置切入时为 1 格，在对齐场景中等于 0.128 米。切换模式或修改生效中的距离会清空画面历史，不改变 UE 对齐场景的材质、采样、反射与曝光设置。
+
+脚本属性为 `diffuseHitLightingMode`（`CacheOnly`、`NearHitLighting`、`AlwaysHitLighting`）和 `worldCacheNearHitCells`。旧脚本未指定模式时沿用原有选择逻辑。显式选择模式后优先遵循该模式，覆盖 Adaptive LOD 的混合单元着色修正。**Cache indirect only** 控制缓存存储形式，无需为了切换命中点着色而改动它。
+
+## 地面镜子和反射
+
+- **Floor mirror** 在启动器和 Mogwai 的 **Active Graph** 下方控制镜子几何体。仅 `SponzaUE` 默认放置。运行中切换会重新加载场景并清空累积，保留当前视角。镜子对所有渲染图生效，Lambert 场景里新增的镜子仍是金属材质。各场景的位置和尺寸见 `scripts/scenes/PreviewFloorMirror.pyscene`。
+- **Final gather → Ray-traced reflections** 控制当前缓存渲染图的独立反射射线。四种 FG 都支持，每个符合条件的全分辨率像素最多一根，默认粗糙度上限为 0.4。此开关与放置镜子相互独立。PT 使用自身的路径采样。
+- 在 LumenWorldCache 中选择 **Shared cache lighting** 并打开反射后，四种 FG 都能切换 **Hit lighting for reflections**（脚本属性 `reflectionHitLighting`）。开启时在镜面射线命中点读取自发光、计算直接光和阴影，再加缓存间接光。关闭时直接读取缓存的完整光照，查不到缓存的表面返回黑色。射线未命中几何时仍读取环境光。
+- 首次选择沿用各预设的默认值。UE 对齐版 Traditional 和 Lumen Screen Probe 默认开启命中点着色，RTDGI 和简化版 Screen Probe 默认读取完整缓存。启用 **Cache indirect only** 时默认开启命中点着色。为方便即时切换，只要启用独立反射，就保留两种着色所需的缓存数据。切换命中点着色会重置画面累积，继续使用已有的世界缓存。
+- UE 对齐版 WorldCache 的 Traditional 和 Lumen Screen Probe 另有 **Specular highlights and rough response**，控制直接光高光和粗糙镜面贡献。纯漫反射对比请同时关闭这两项和地面镜子。
+
 ## 独立 SurfelGI
 
 启动器 Renderer 和 Active Graph 可选择 `SurfelGI`，默认开启 Accumulate。基于 W298/SurfelGI 移植，使用独立的表面缓存；不依赖 DDGI、WorldCache 或屏幕 final gather。当前验证范围为 Lambert 漫反射场景，属于实验路径。

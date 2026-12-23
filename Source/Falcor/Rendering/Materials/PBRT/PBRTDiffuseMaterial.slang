@@ -37,6 +37,16 @@ struct PBRTDiffuseMaterial : MaterialBase, IMaterial
 
     typedef PBRTDiffuseMaterialInstance MaterialInstance;
 
+    [Differentiable]
+    static float3 sceneAlbedo(float3 color)
+    {
+#if defined(SCENE_DIFFUSE_ALBEDO_MULTIPLIER)
+        if (SCENE_DIFFUSE_ALBEDO_MULTIPLIER != 1.f)
+            return saturate(color * SCENE_DIFFUSE_ALBEDO_MULTIPLIER);
+#endif
+        return color;
+    }
+
     PBRTDiffuseMaterialInstance setupMaterialInstance(
         const MaterialSystem ms,
         const ShadingData sd,
@@ -46,7 +56,7 @@ struct PBRTDiffuseMaterial : MaterialBase, IMaterial
     {
         SamplerState s = ms.getTextureSampler(header.getDefaultTextureSamplerID());
 
-        const float3 baseColor = ms.sampleTexture(data.texBaseColor, s, sd.uv, data.baseColor, lod).rgb;
+        const float3 baseColor = sceneAlbedo(ms.sampleTexture(data.texBaseColor, s, sd.uv, data.baseColor, lod).rgb);
 
         // Compute final shading frame.
         ShadingFrame sf = sd.frame;
@@ -82,7 +92,7 @@ struct PBRTDiffuseMaterial : MaterialBase, IMaterial
 
         // TODO: Handle texture gradients.
         const float4 _baseColor = no_diff ms.sampleTexture(data.texBaseColor, s, sd.uv, data.baseColor, lod);
-        float3 baseColor = gradIO.getFloat(_baseColor.rgb, PBRTDiffuseMaterialParamLayout.baseColor);
+        float3 baseColor = sceneAlbedo(gradIO.getFloat(_baseColor.rgb, PBRTDiffuseMaterialParamLayout.baseColor));
 
         // Compute final shading frame.
         ShadingFrame sf = sd.frame;

@@ -26,6 +26,7 @@
  # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  **************************************************************************/
 import RenderPasses.ToneMapper.ToneMapperParams;
+import Utils.Color.ColorHelpers;
 
 SamplerState gLuminanceTexSampler;
 SamplerState gColorSampler;
@@ -127,6 +128,10 @@ float3 toneMap(float3 color)
     {
     case ToneMapperOperator::Linear:
         return toneMapLinear(color);
+    case ToneMapperOperator::Gamma22:
+        // The sRGB target applies its own transfer function on write. Return
+        // linear RGB that produces the desired gamma-only display values.
+        return sRGBToLinear(pow(max(color, 0.f), 1.f / 2.2f));
     case ToneMapperOperator::Reinhard:
         return toneMapReinhard(color);
     case ToneMapperOperator::ReinhardModified:

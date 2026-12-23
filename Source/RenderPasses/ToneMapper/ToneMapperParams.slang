@@ -38,6 +38,7 @@ enum class ToneMapperOperator : uint32_t
     HejiHableAlu,     ///< John Hable's ALU approximation of Jim Heji's filmic operator
     HableUc2,         ///< John Hable's filmic tone-mapping used in Uncharted 2
     Aces,             ///< Aces Filmic Tone-Mapping
+    Gamma22,          ///< Linear exposure with a 2.2 display gamma and no highlight roll-off
 };
 
 FALCOR_ENUM_INFO(
@@ -49,6 +50,7 @@ FALCOR_ENUM_INFO(
         { ToneMapperOperator::HejiHableAlu, "HejiHableAlu" },
         { ToneMapperOperator::HableUc2, "HableUc2" },
         { ToneMapperOperator::Aces, "Aces" },
+        { ToneMapperOperator::Gamma22, "Gamma22" },
     }
 );
 FALCOR_ENUM_REGISTER(ToneMapperOperator);

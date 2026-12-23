@@ -158,6 +158,16 @@ namespace Mogwai
         };
 
         ref<Scene> mpScene;
+        // A preview script may register a pair of scene files that share camera views.
+        struct SceneVariant
+        {
+            std::string label;
+            std::filesystem::path off, on;
+            SceneBuilder::Flags flags = SceneBuilder::Flags::Default;
+            bool available = false;
+            bool enabled = false;
+        } mSceneVariant;
+        void setSceneVariant(bool enabled);
         sigs::Connection                mUpdateFlagsConnection; ///< Connection to the UpdateFlags signal.
         /// SceneUpdateFlags accumulated since last `beginFrame()`
         IScene::UpdateFlags             mUpdateFlags = IScene::UpdateFlags::None;

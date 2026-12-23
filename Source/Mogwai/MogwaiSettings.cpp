@@ -225,6 +225,13 @@ namespace Mogwai
             {
                 mpRenderer->setActiveGraph(activeGraph);
             }
+            const auto& variant = mpRenderer->mSceneVariant;
+            if (variant.available)
+            {
+                bool enabled = variant.enabled;
+                if (w.checkbox(variant.label.c_str(), enabled)) mpRenderer->setSceneVariant(enabled);
+                w.tooltip("Reloads the scene for all graphs and resets accumulation. Keeps the current camera view.");
+            }
 
             if (w.button("Edit")) mpRenderer->openEditor();
             if (w.button("Remove", true))

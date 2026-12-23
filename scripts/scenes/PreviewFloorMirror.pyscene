@@ -1,0 +1,37 @@
+"""Alternate floor-mirror state of the scene selected by Run-Falcor."""
+import os
+from pathlib import Path
+import runpy
+
+from falcor import StandardMaterial, Transform, TriangleMesh, float3, float4
+
+scene_name = os.environ["FALCOR_START_SCENE"]
+source = Path(os.environ["FALCOR_PREVIEW_SCENE"])
+if scene_name == "SponzaUE":
+    # The matched scene already has a mirror. Keep the original stone floor.
+    runpy.run_path(str(source), init_globals={"sceneBuilder": sceneBuilder, "include_floor_mirror": False})
+else:
+    # Insert the mirror after any Lambert material conversion. Each preset
+    # uses a small offset above that scene's floor to avoid coplanar hits.
+    sceneBuilder.importScene(str(source))
+    # World-space center (x, y, z), width along X, length along Z.
+    placements = {
+        "Sponza": ((0.45, -0.015, -0.3), 6.6, 3.0),
+        "SponzaUE": ((0.45, -0.015, -0.3), 6.6, 3.0),
+        "Cornell": ((0.0, 0.002, 0.69), 1.55, 0.48),
+        "Room": ((1.25, 0.003, -2.0), 1.45, 0.85),
+        "Arcade": ((-0.55, 0.003, 0.44), 1.9, 1.28),
+        "Bistro": ((21.8, 0.376, -54.1), 4.5, 3.0),
+        "EmeraldSquare": ((-37.45, 0.005, 68.05), 4.8, 2.8),
+        "BreakfastRoom": ((-0.55, -1.415, 4.1), 3.8, 2.4),
+        "WhiteRoom": ((0.9, 0.032, 1.85), 1.1, 1.0),
+        "WoodenStaircase": ((-1.0, 0.029, -2.6), 1.55, 2.0),
+    }
+    center, width, depth = placements[scene_name.removesuffix("Lambert")]
+    mirror = StandardMaterial("FloorMirror_Lumen")
+    mirror.baseColor = float4(1, 1, 1, 1)
+    mirror.metallic = 1.0
+    mirror.roughness = 0.0
+    pose = Transform(translation=float3(*center), scaling=float3(width, 1.0, depth))
+    node = sceneBuilder.addNode(mirror.name, pose)
+    sceneBuilder.addMeshInstance(node, sceneBuilder.addTriangleMesh(TriangleMesh.createQuad(), mirror))

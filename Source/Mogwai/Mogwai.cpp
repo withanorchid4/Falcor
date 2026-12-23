@@ -551,6 +551,14 @@ namespace Mogwai
             {
                 TimeReport timeReport;
                 setScene(SceneBuilder(getDevice(), path, getSettings(), buildFlags).getScene());
+                auto& variant = mSceneVariant;
+                if (!variant.label.empty())
+                {
+                    std::error_code ec;
+                    variant.enabled = std::filesystem::equivalent(path, variant.on, ec);
+                    variant.available = variant.enabled || std::filesystem::equivalent(path, variant.off, ec);
+                    variant.flags = buildFlags;
+                }
                 timeReport.measure("Loading scene (total)");
                 timeReport.printToLog();
                 return;
@@ -572,6 +580,28 @@ namespace Mogwai
     }
 
 
+    void Renderer::setSceneVariant(bool enabled)
+    {
+        auto& variant = mSceneVariant;
+        if (!mpScene || !variant.available || enabled == variant.enabled) return;
+
+        // Rebuild the geometry for every graph (including PT) and invalidate
+        // their histories together. Keep the current view instead of resetting it.
+        const auto camera = mpScene->getCamera();
+        const auto& cameras = mpScene->getCameras();
+        const size_t index = std::find(cameras.begin(), cameras.end(), camera) - cameras.begin();
+        const double time = getGlobalClock().getTime();
+        loadScene(enabled ? variant.on : variant.off, variant.flags);
+        if (variant.enabled != enabled) return;
+        getGlobalClock().setTime(time);
+        if (index < mpScene->getCameras().size()) mpScene->setCamera(mpScene->getCameras()[index]);
+        const auto& view = mpScene->getCamera();
+        view->setPosition(camera->getPosition());
+        view->setTarget(camera->getTarget());
+        view->setUpVector(camera->getUpVector());
+        view->setFocalLength(camera->getFocalLength());
+    }
+
     void Renderer::unloadScene()
     {
         setScene(nullptr);
@@ -583,6 +613,7 @@ namespace Mogwai
         mUpdateFlags = IScene::UpdateFlags::None;
 
         mpScene = pScene;
+        mSceneVariant.available = false;
 
         if (mpScene)
         {

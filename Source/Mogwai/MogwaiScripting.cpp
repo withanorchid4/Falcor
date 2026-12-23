@@ -133,6 +133,13 @@ namespace Mogwai
         renderer.def(kRunScript.c_str(), &Renderer::loadScript, "path"_a);
         renderer.def(kLoadScene.c_str(), &Renderer::loadScene, "path"_a, "buildFlags"_a = SceneBuilder::Flags::Default);
         renderer.def(kUnloadScene.c_str(), &Renderer::unloadScene);
+        renderer.def("configureSceneVariant", [](Renderer* renderer, const std::string& label,
+            const std::filesystem::path& off, const std::filesystem::path& on)
+        {
+            renderer->mSceneVariant = {label, off, on};
+        }, "label"_a, "off"_a, "on"_a);
+        renderer.def_property("sceneVariant", [](Renderer* renderer) { return renderer->mSceneVariant.enabled; },
+            &Renderer::setSceneVariant);
         renderer.def(kSaveConfig.c_str(), &Renderer::saveConfig, "path"_a);
         renderer.def(kAddGraph.c_str(), &Renderer::addGraph, "graph"_a);
         renderer.def(kSetActiveGraph.c_str(),

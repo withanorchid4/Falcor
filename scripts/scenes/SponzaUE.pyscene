@@ -1,0 +1,49 @@
+"""SponzaDefault comparison. Positions in UE centimetres, angles in degrees."""
+import math
+from pathlib import Path
+
+from falcor import Camera, DistantLight, SceneRenderSettings, StandardMaterial, Transform, TriangleMesh, float3, float4
+
+asset = Path(__file__).resolve().parents[2] / "media/Sponza/Sponza.gltf"
+sceneBuilder.importScene(str(asset))
+
+# The textured StandardMaterial path uses the map instead of the uniform
+# base color. All 25 materials in this glTF have the same diffuse multiplier.
+sceneBuilder.renderSettings = SceneRenderSettings(diffuseAlbedoMultiplier=0.588)
+
+sun = DistantLight("Atrium Sun")
+sun.direction = float3(0.3, -1.0, 0.2)
+sun.angle = math.radians(0.7357 / 2.0)
+# SponzaDefault uses a white light with Use Temperature enabled.
+# 50 lux times UE FLinearColor::MakeFromColorTemperature(6500 K).
+sun.intensity = float3(52.19946, 49.16456, 51.79704)
+sun.animated = False
+sceneBuilder.addLight(sun)
+
+if globals().get("include_floor_mirror", True):
+    mirror = StandardMaterial("FloorMirror_Lumen")
+    mirror.baseColor = float4(1.0, 1.0, 1.0, 1.0)
+    mirror.metallic = 1.0
+    mirror.roughness = 0.0
+    transform = Transform(translation=float3(0.45, -0.015, -0.3), scaling=float3(6.6, 1.0, 3.0))
+    node = sceneBuilder.addNode("FloorMirror_Lumen", transform)
+    sceneBuilder.addMeshInstance(node, sceneBuilder.addTriangleMesh(TriangleMesh.createQuad(), mirror))
+
+
+def add_view(name, x, y, z, pitch, yaw):
+    p, q = math.radians(pitch), math.radians(yaw)
+    camera = Camera(name)
+    camera.position = float3(x / 100, z / 100, y / 100)
+    camera.target = float3(x / 100 + 10 * math.cos(p) * math.cos(q), z / 100 + 10 * math.sin(p),
+                           y / 100 + 10 * math.cos(p) * math.sin(q))
+    camera.up = float3(0.0, 1.0, 0.0)
+    camera.aspectRatio = 1436 / 850
+    camera.frameHeight = 24.0
+    camera.focalLength = 12.0 * camera.aspectRatio / math.tan(math.radians(44.0 / 2))
+    sceneBuilder.addCamera(camera)
+    return camera
+
+
+floor_view = add_view("UE Floor mirror", -871.703672, 19.949024, 196.157178, -5.604942, -11.486831)
+add_view("UE Banners", -743.688078, -123.652793, 285.289908, -2.399899, 3.913161)
+sceneBuilder.selectedCamera = floor_view

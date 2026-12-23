@@ -1,0 +1,25 @@
+"""Diffuse-only Sponza with the SponzaUE cameras, sun and original stone floor."""
+from pathlib import Path
+import runpy
+
+from falcor import MaterialTextureSlot, PBRTDiffuseMaterial
+
+runpy.run_path(
+    str(Path(__file__).with_name("SponzaUE.pyscene")),
+    init_globals={"sceneBuilder": sceneBuilder, "include_floor_mirror": False},
+)
+sceneBuilder.waitForMaterialTextureLoading()
+for original in list(sceneBuilder.materials):
+    # Use the base-color map as Lambert albedo even for previously metallic trim.
+    lambert = PBRTDiffuseMaterial(original.name + "-Lambert")
+    lambert.baseColor = original.baseColor
+    lambert.textureTransform = original.textureTransform
+    lambert.doubleSided = original.doubleSided
+    lambert.thinSurface = original.thinSurface
+    for slot in (MaterialTextureSlot.BaseColor, MaterialTextureSlot.Normal):
+        texture = original.getTexture(slot)
+        if texture is not None:
+            lambert.setTexture(slot, texture)
+    lambert.alphaMode = original.alphaMode
+    lambert.alphaThreshold = original.alphaThreshold
+    sceneBuilder.replaceMaterial(original, lambert)

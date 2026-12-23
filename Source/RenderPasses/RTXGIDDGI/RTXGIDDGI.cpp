@@ -101,6 +101,7 @@ Properties RTXGIDDGI::getProperties() const
     p["worldCacheAdaptiveMinCell"] = mOptions.worldCacheAdaptiveMinCell;
     p["worldCacheDirectVariance"] = mOptions.worldCacheDirectVariance;
     p["worldCacheNormalVariance"] = mOptions.worldCacheNormalVariance;
+    p["diffuseHitLightingMode"] = std::string(diffuseHitLightingName(diffuseHitLighting(mOptions)));
     p["worldCacheNearHitCells"] = mOptions.worldCacheNearHitCells;
     p["sharc"] = mOptions.sharc;
     p["amdGI12"] = mOptions.amdGI12;
@@ -284,6 +285,18 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         if (name == "worldCacheAdaptiveMinCell") { next.worldCacheAdaptiveMinCell = value; continue; }
         if (name == "worldCacheDirectVariance") { next.worldCacheDirectVariance = value; continue; }
         if (name == "worldCacheNormalVariance") { next.worldCacheNormalVariance = value; continue; }
+        if (name == "diffuseHitLightingMode")
+        {
+            const std::string mode = value;
+            FALCOR_CHECK(mode == "CacheOnly" || mode == "NearHitLighting" || mode == "AlwaysHitLighting",
+                "Unknown diffuseHitLightingMode '{}'.", mode);
+            next.diffuseHitLightingMode = mode == "AlwaysHitLighting" ? DiffuseHitLightingMode::AlwaysHitLighting :
+                mode == "NearHitLighting" ? DiffuseHitLightingMode::NearHitLighting : DiffuseHitLightingMode::CacheOnly;
+            if (next.diffuseHitLightingMode == DiffuseHitLightingMode::NearHitLighting &&
+                !properties.has("worldCacheNearHitCells") && next.worldCacheNearHitCells == 0.f)
+                next.worldCacheNearHitCells = 1.f;
+            continue;
+        }
         if (name == "worldCacheNearHitCells") { next.worldCacheNearHitCells = value; continue; }
         if (name == "kajiyaSamplesPerFrame") { next.kajiyaSamplesPerFrame = value; continue; }
         if (name == "kajiyaValidationSamplesPerFrame") { next.kajiyaValidationSamplesPerFrame = value; continue; }
@@ -2051,6 +2064,8 @@ Properties RTXGIDDGI::getStats() const
     stats["gatherHitSpecularRays"] = rayCounts[5];
     stats["gatherOcclusionRays"] = rayCounts[6];
     stats["worldCacheGatherHits"] = rayCounts[7];
+    stats["diffuseHitLightingMode"] = std::string(diffuseHitLightingName(diffuseHitLighting(mOptions)));
+    stats["worldCacheNearHitCells"] = mOptions.worldCacheNearHitCells;
     stats["worldCacheNearHits"] = rayCounts[8];
     stats["worldCacheGatherMisses"] = rayCounts[9];
     stats["screenProbeGather"] = mOptions.screenProbeGather;
@@ -2370,6 +2385,27 @@ bool RTXGIDDGI::renderFinalGatherModeUI(Gui::Widgets& gather, Properties& proper
     if (gather.dropdown("Hit source", lightingModes, lighting))
         properties["gatherLightingMode"] = lighting == 1u ? "FixedDepth" : lighting == 2u ? "KajiyaNative" : "CommonCache";
     gather.tooltip("Shared cache lighting uses the selected backend at ray hits. Fixed-depth omits cached indirect light. Kajiya original feedback also reuses visible screen GI.");
+    if (mOptions.worldCache && !mOptions.sharc && !mOptions.kajiya && !mOptions.amdGI12 && !restirActive() &&
+        lighting == uint32_t(GatherLightingMode::CommonCache))
+    {
+        uint32_t diffuse = uint32_t(diffuseHitLighting(mOptions));
+        gather.text("Diffuse hit lighting");
+        if (useMixedHitCorrection(mOptions))
+            gather.text("Adaptive mixed-hit correction on");
+        const Gui::DropdownList hitModes = {{0, "Cache Only"}, {1, "Near Hit Lighting"}, {2, "Always Hit Lighting"}};
+        if (gather.dropdown("##DiffuseHitLighting", hitModes, diffuse))
+            properties["diffuseHitLightingMode"] = diffuseHitLightingName(DiffuseHitLightingMode(diffuse));
+        gather.tooltip("Choose where diffuse rays evaluate direct light and emission at the hit. Indirect light always comes from World Cache.");
+        if (diffuse == uint32_t(DiffuseHitLightingMode::NearHitLighting))
+        {
+            float cells = mOptions.worldCacheNearHitCells;
+            const float cell = mOptions.commonScaleEnabled ? mOptions.commonMinCell :
+                2.f * mOptions.worldCacheFirstRadius / float(mOptions.worldCacheResolution);
+            gather.text(fmt::format("Near hit distance ({:.3f} m)", cells * cell));
+            if (gather.var("Cells", cells, 0.f, 256.f, .25f)) properties["worldCacheNearHitCells"] = cells;
+            gather.tooltip("Maximum ray distance from the visible surface to the hit, in finest cell widths.");
+        }
+    }
     const auto view = activeWorldCacheView(mOptions);
     if (view != WorldCacheView::Default)
     {

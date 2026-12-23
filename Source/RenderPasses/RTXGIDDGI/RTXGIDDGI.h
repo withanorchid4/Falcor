@@ -116,6 +116,7 @@ private:
         float worldCacheAdaptiveMinCell = 0.016f;
         float worldCacheDirectVariance = 0.035f;
         float worldCacheNormalVariance = 0.04f;
+        std::optional<DiffuseHitLightingMode> diffuseHitLightingMode; // Unset follows legacy scene settings.
         float worldCacheNearHitCells = 0.f; // Distance from the primary surface, in finest cell widths.
         bool amdGI12 = false; // Native AMD GI-1.2 updater and screen-probe interpolation.
         bool amdGI12NativeGather = true; // False explicitly selects shared FG comparison.
@@ -239,13 +240,18 @@ private:
     }
     static DiffuseHitLightingMode diffuseHitLighting(const Options& o)
     {
-        return o.cacheIndirectOnly ? DiffuseHitLightingMode::AlwaysHitLighting :
-            o.worldCacheNearHitCells > 0.f ? DiffuseHitLightingMode::NearHitLighting : DiffuseHitLightingMode::CacheOnly;
+        return o.diffuseHitLightingMode.value_or(o.cacheIndirectOnly ? DiffuseHitLightingMode::AlwaysHitLighting :
+            o.worldCacheNearHitCells > 0.f ? DiffuseHitLightingMode::NearHitLighting : DiffuseHitLightingMode::CacheOnly);
+    }
+    static const char* diffuseHitLightingName(DiffuseHitLightingMode mode)
+    {
+        return mode == DiffuseHitLightingMode::AlwaysHitLighting ? "AlwaysHitLighting" :
+            mode == DiffuseHitLightingMode::NearHitLighting ? "NearHitLighting" : "CacheOnly";
     }
     static bool useMixedHitCorrection(const Options& o)
     {
         // Preserve adaptive-LOD experiments unless a diffuse policy was explicitly selected.
-        return useAdaptiveLOD(o) && o.worldCacheMixedVariance > 0.f;
+        return useAdaptiveLOD(o) && !o.diffuseHitLightingMode.has_value() && o.worldCacheMixedVariance > 0.f;
     }
     static bool needsWorldCacheAuxLighting(const Options& o)
     {

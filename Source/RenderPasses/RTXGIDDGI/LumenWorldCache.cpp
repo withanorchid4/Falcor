@@ -346,7 +346,7 @@ void RTXGIDDGI::renderWorldCacheUI(Gui::Widgets& widgets)
             p["cacheIndirectOnly"] = o.cacheIndirectOnly;
             if (o.cacheIndirectOnly && !o.sharc && !o.kajiya) p["worldCacheAdaptiveLOD"] = false;
         }
-        widgets.tooltip("Evaluate direct lighting and emission at the final gather hit. Switching clears the cache and GI history.");
+        widgets.tooltip("Store indirect light in the main cache. World Cache hit shading is controlled under Final gather. Switching storage clears the cache and GI history.");
         if (!o.sharc && !o.kajiya)
         {
             bool adaptive=useAdaptiveLOD(o);
@@ -365,15 +365,12 @@ void RTXGIDDGI::renderWorldCacheUI(Gui::Widgets& widgets)
                 widgets.tooltip("Variance of log2(1 + direct luminance). Zero disables the light test.");
                 if (widgets.var("Normal variance",o.worldCacheNormalVariance,0.f,1.f,.005f)) p["worldCacheNormalVariance"]=o.worldCacheNormalVariance;
                 widgets.tooltip("One minus squared length of the mean geometric normal. Zero disables the normal test.");
-                if (widgets.var("Mixed hit variance",o.worldCacheMixedVariance,0.f,32.f,.01f)) p["worldCacheMixedVariance"]=o.worldCacheMixedVariance;
-                widgets.tooltip("Shade mixed hits within one finest cell using local direct light and cached indirect. Shared cache lighting only. Zero disables this correction.");
+                if (!o.diffuseHitLightingMode.has_value())
+                {
+                    if (widgets.var("Mixed hit variance",o.worldCacheMixedVariance,0.f,32.f,.01f)) p["worldCacheMixedVariance"]=o.worldCacheMixedVariance;
+                    widgets.tooltip("Legacy correction for mixed hits within one cell. Selecting a diffuse hit lighting mode overrides it.");
+                }
             }
-        }
-        if (!o.sharc && o.commonCacheGather && !o.cacheIndirectOnly)
-        {
-            if (widgets.var("Near hit lighting (cells)",o.worldCacheNearHitCells,0.f,256.f,.25f))
-                p["worldCacheNearHitCells"]=o.worldCacheNearHitCells;
-            widgets.tooltip("Shade short FG segments locally. Distance is measured in finest cell widths. Zero reuses full radiance at all distances.");
         }
     }
     renderHashCacheDebugUI(widgets);

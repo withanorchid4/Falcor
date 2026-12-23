@@ -184,6 +184,11 @@ Properties RTXGIDDGI::getProperties() const
     p["restirMaxAge"] = mOptions.restirMaxAge;
     p["gatherDiffuse"] = mOptions.gatherDiffuse;
     p["gatherSpecular"] = mOptions.gatherSpecular;
+    p["worldCacheView"] = mOptions.worldCacheView == WorldCacheView::Reflections ? "Reflections" :
+        mOptions.worldCacheView == WorldCacheView::DiffuseOnly ? "DiffuseOnly" : "Default";
+    p["traditionalReflections"] = mOptions.traditionalReflections;
+    p["reflectionHitLighting"] = reflectionHitLighting(mOptions);
+    p["reflectionMaxRoughness"] = mOptions.reflectionMaxRoughness;
     p["enableGI"] = mOptions.enableGI;
     p["showProbes"] = mOptions.showProbes;
     p["indirectOnly"] = mOptions.indirectOnly;
@@ -253,6 +258,20 @@ void RTXGIDDGI::setProperties(const Properties& properties)
     bool refreshLighting = false;
     for (const auto& [name, value] : properties)
     {
+        if (name == "worldCacheView")
+        {
+            const std::string view = value;
+            FALCOR_CHECK(view == "Default" || view == "DiffuseOnly" || view == "Reflections", "Invalid worldCacheView '{}'.", view);
+            // Existing UE presets set both controls through worldCacheView alone.
+            if (!properties.has("traditionalReflections") && view != "Default")
+                next.traditionalReflections = view == "Reflections";
+            next.worldCacheView = view == "Reflections" ? WorldCacheView::Reflections :
+                view == "DiffuseOnly" ? WorldCacheView::DiffuseOnly : WorldCacheView::Default;
+            continue;
+        }
+        if (name == "traditionalReflections") { next.traditionalReflections = value; continue; }
+        if (name == "reflectionHitLighting") { next.reflectionHitLighting = bool(value); continue; }
+        if (name == "reflectionMaxRoughness") { next.reflectionMaxRoughness = value; continue; }
         if (name == "gatherLightingMode") continue; // Parsed after algorithm selection; independent of dictionary order.
         if (name == "hashCacheDebugView") { next.hashCacheDebugView = value; continue; }
         if (name == "worldCacheSplitView") { next.worldCacheSplitView = value; continue; }
@@ -550,15 +569,31 @@ void RTXGIDDGI::setProperties(const Properties& properties)
     if (next.sharc) next.worldCache = true;
     FALCOR_CHECK(std::isfinite(next.worldCacheNearHitCells) && next.worldCacheNearHitCells >= 0.f &&
         next.worldCacheNearHitCells <= 256.f, "World Cache near hit distance must be in [0, 256] finest cells.");
-    if (useNearHitLighting(next) != useNearHitLighting(mOptions))
+    const auto oldView = activeWorldCacheView(mOptions);
+    const auto newView = activeWorldCacheView(next);
+    if ((newView == WorldCacheView::Default) != (oldView == WorldCacheView::Default))
+    {
+        // The comparison stores incident light, legacy near-hit stores outgoing radiance.
+        mpWorldCacheBackprop = nullptr;
+        mWorldCacheReset = true;
+    }
+    if (newView != oldView || (newView == WorldCacheView::Reflections && next.reflectionMaxRoughness != mOptions.reflectionMaxRoughness))
+    {
+        // Only the first-ray proposal changes. Cached radiance is still valid,
+        // but the screen history contains the previous reflection composite.
+        refreshLighting = true;
+        ++mGatherMethodEpoch;
+    }
+    if (needsWorldCacheAuxLighting(next) != needsWorldCacheAuxLighting(mOptions))
     {
         mWorldCacheReset = true;
         mpWorldCacheResolve = mpWorldCacheBackprop = nullptr;
         mpWCIndirectLighting = mpWCIndirectSum = nullptr;
         refreshLighting = true;
     }
-    if (next.worldCacheNearHitCells != mOptions.worldCacheNearHitCells &&
-        (useNearHitLighting(next) || useNearHitLighting(mOptions)))
+    if (next.worldCache && !next.sharc && !next.kajiya && !next.amdGI12 &&
+        (diffuseHitLighting(next) != diffuseHitLighting(mOptions) || useMixedHitCorrection(next) != useMixedHitCorrection(mOptions) ||
+         (diffuseHitLighting(next) == DiffuseHitLightingMode::NearHitLighting && next.worldCacheNearHitCells != mOptions.worldCacheNearHitCells)))
     {
         ++mGatherMethodEpoch;
         refreshLighting = true;
@@ -650,6 +685,17 @@ void RTXGIDDGI::setProperties(const Properties& properties)
         mRebuildPrograms = mOptionsChanged = true;
         mComparisonDirectState.reset = true;
         if (fixedDepthGather()) mResetPending = mReallocate = mWorldCacheReset = mKjReset = true;
+    }
+    FALCOR_CHECK(std::isfinite(next.reflectionMaxRoughness) && next.reflectionMaxRoughness >= 0.f &&
+        next.reflectionMaxRoughness <= 1.f, "reflectionMaxRoughness must be in [0, 1].");
+    if (next.traditionalReflections != mOptions.traditionalReflections ||
+        (hasWorldCacheReflections(next) && reflectionHitLighting(next) != reflectionHitLighting(mOptions)) ||
+        (next.traditionalReflections && next.reflectionMaxRoughness != mOptions.reflectionMaxRoughness))
+    {
+        mComparisonDirectState.reset = true;
+        ++mGatherMethodEpoch;
+        mOptionsChanged = true;
+        mScreenCacheValid = false;
     }
     const bool rtdgiAOChanged = next.kajiyaRTDGIAO != mOptions.kajiyaRTDGIAO ||
         (next.kajiyaRTDGIAO && next.kajiyaRTDGILumenAO != mOptions.kajiyaRTDGILumenAO);
@@ -1391,7 +1437,7 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     const bool indirectOnly = mOptions.cacheIndirectOnly && mOptions.worldCache && !mOptions.kajiya && !mOptions.amdGI12 && !fixedDepthGather();
     changed |= ray.program->addDefine("CACHE_INDIRECT_ONLY", indirectOnly ? "1" : "0");
     changed |= ray.program->addDefine("WC_ADAPTIVE", useAdaptiveLOD(mOptions) ? "1" : "0");
-    changed |= ray.program->addDefine("WC_NEAR_HIT", useNearHitLighting(mOptions) && &ray != &mWorldCacheTrace ? "1" : "0");
+    changed |= ray.program->addDefine("WC_NEAR_HIT", needsWorldCacheAuxLighting(mOptions) && &ray != &mWorldCacheTrace ? "1" : "0");
     changed |= ray.program->addDefine("SHARC_UPDATE", mOptions.sharc && &ray == &mWorldCacheTrace ? "1" : "0");
     changed |= ray.program->addDefine("SHARC_QUERY", mOptions.sharc && &ray != &mWorldCacheTrace ? "1" : "0");
     changed |= ray.program->addDefine("USE_ANALYTIC_LIGHTS", mpScene->useAnalyticLights() ? "1" : "0");
@@ -1424,6 +1470,10 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     changed |= ray.program->addDefine("KAJIYA_RTDGI_OCCLUSION", data.getTexture("rtdgiOcclusion") ? "1" : "0");
     // Only the camera programs read the final-gather caches; probe/WRC tracers never do.
     const bool gatherProgram = &ray == &mRender || &ray == &mHalfGather;
+    const auto view = activeWorldCacheView(mOptions);
+    changed |= ray.program->addDefine("FG_WC_VIEW", view != WorldCacheView::Default ? "1" : "0");
+    const bool reflections = gatherProgram && usesFullResolutionReflections();
+    changed |= ray.program->addDefine("FG_TRADITIONAL_REFLECTIONS", reflections ? "1" : "0");
     const bool useWrcLookup = gatherProgram && wrcActive() && mOptions.enableGI;
     const bool useScreenCache = gatherProgram && screenCacheActive();
     changed |= ray.program->addDefine("FINAL_GATHER_WRC", useWrcLookup ? "1" : "0");
@@ -1538,7 +1588,12 @@ void RTXGIDDGI::bindRayProgram(RayProgram& ray, const RenderData& data)
     cb["gRestirIntegrateRadius"] = mOptions.restirIntegrateRadius;
     cb["gRestirFullResolution"] = mOptions.restirFullResolution;
     cb["gGatherDiffuse"] = mOptions.gatherDiffuse;
-    cb["gGatherSpecular"] = mOptions.gatherSpecular;
+    cb["gGatherSpecular"] = view == WorldCacheView::Default && mOptions.gatherSpecular && !reflections;
+    cb["gWCSpecular"] = view != WorldCacheView::DiffuseOnly;
+    cb["gWCMixedHitCorrection"] = useMixedHitCorrection(mOptions);
+    cb["gDiffuseHitLightingMode"] = uint32_t(diffuseHitLighting(mOptions));
+    cb["gReflectionHitLighting"] = reflectionHitLighting(mOptions);
+    cb["gReflectionMaxRoughness"] = mOptions.reflectionMaxRoughness;
     cb["gEnableGI"] = mOptions.enableGI;
     cb["gIndirectOnly"] = mOptions.indirectOnly;
     cb["gUseRTXDI"] = mOptions.useRTXDI;
@@ -1853,6 +1908,9 @@ void RTXGIDDGI::execute(RenderContext* context, const RenderData& data)
         mRestirPreviousOffset = mGatherOffset;
         mRestirHistoryValid = true;
     }
+    // Screen resolves add diffuse GI to the primary pass's optional reflection.
+    if (mOptions.screenProbeGather || mOptions.lumenScreenProbeGather || mOptions.kajiyaRTDGI)
+        if (auto indirect = data.getTexture("indirect")) context->uavBarrier(indirect.get());
     if (mOptions.screenProbeGather && mOptions.enableGI)
     {
         context->clearUAV(mpScreenProbeCounters->getUAV().get(), uint4(0));
@@ -2309,9 +2367,38 @@ bool RTXGIDDGI::renderFinalGatherModeUI(Gui::Widgets& gather, Properties& proper
     Gui::DropdownList lightingModes = {{0, "Shared cache lighting"}, {1, "Fixed-depth direct lighting"}};
     if (mode == uint32_t(FinalGatherMode::KajiyaRTDGI)) lightingModes.push_back({2, "Kajiya original screen feedback"});
     else if (lighting == 2u) lighting = 0u;
-    if (gather.dropdown("Hit lighting", lightingModes, lighting))
+    if (gather.dropdown("Hit source", lightingModes, lighting))
         properties["gatherLightingMode"] = lighting == 1u ? "FixedDepth" : lighting == 2u ? "KajiyaNative" : "CommonCache";
     gather.tooltip("Shared cache lighting uses the selected backend at ray hits. Fixed-depth omits cached indirect light. Kajiya original feedback also reuses visible screen GI.");
+    const auto view = activeWorldCacheView(mOptions);
+    if (view != WorldCacheView::Default)
+    {
+        bool specular = view == WorldCacheView::Reflections;
+        if (gather.checkbox("Specular highlights and rough response", specular))
+        {
+            properties["worldCacheView"] = specular ? "Reflections" : "DiffuseOnly";
+            properties["traditionalReflections"] = mOptions.traditionalReflections;
+        }
+        gather.tooltip("UE direct highlights and rough specular from diffuse GI. Turn both specular controls off for diffuse only.");
+    }
+    if (mOptions.finalGather && !restirActive())
+    {
+        bool reflections = mOptions.traditionalReflections;
+        if (gather.checkbox("Ray-traced reflections", reflections)) properties["traditionalReflections"] = reflections;
+        gather.tooltip("One full-resolution reflection ray on smooth surfaces, independent of diffuse resolution. Replaces legacy specular gathering.");
+        if (reflections)
+        {
+            if (hasWorldCacheReflections(mOptions))
+            {
+                bool hitLighting = reflectionHitLighting(mOptions);
+                if (gather.checkbox("Hit lighting for reflections", hitLighting)) properties["reflectionHitLighting"] = hitLighting;
+                gather.tooltip("On: evaluate direct light and emission at the reflection hit and reuse cached indirect light. Off: read complete cached lighting. Cache misses return black when off.");
+            }
+            float roughness = mOptions.reflectionMaxRoughness;
+            if (gather.var("Max reflection roughness", roughness, 0.f, 1.f, .01f)) properties["reflectionMaxRoughness"] = roughness;
+            gather.tooltip("Fade the dedicated ray over the last 0.1 of roughness.");
+        }
+    }
     if (mode == uint32_t(FinalGatherMode::LumenScreenProbeGather))
     {
         bool ao = mOptions.lumenScreenProbeAO;
@@ -2459,7 +2546,8 @@ void RTXGIDDGI::renderUI(Gui::Widgets& widgets)
                 gather.tooltip("Maximum temporal candidate count. Visibility rays and full-resolution integration add cost; this is not the rays-per-pixel setting.");
             }
             if (gather.checkbox("Gather diffuse", options.gatherDiffuse)) p["gatherDiffuse"] = options.gatherDiffuse;
-            if (gather.checkbox("Gather specular", options.gatherSpecular)) p["gatherSpecular"] = options.gatherSpecular;
+            if (activeWorldCacheView(options) == WorldCacheView::Default && (options.restirGather || !options.traditionalReflections) && gather.checkbox("Gather specular (legacy)", options.gatherSpecular))
+                p["gatherSpecular"] = options.gatherSpecular;
             gather.text("RTXDI input bypassed. Toggle temporal accumulation in Accumulate > Enabled.");
             if (!options.restirGather)
             {

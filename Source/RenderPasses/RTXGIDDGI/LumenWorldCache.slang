@@ -245,7 +245,7 @@ float3 wcLookup(float3 p, float3 n)
     return result;
 #endif
 }
-bool wcLookupFiltered(float3 p, float3 n, float2 random, out float3 radiance)
+float3 wcJitterPosition(float3 p, float3 n, float2 random)
 {
     WCKey key = wcKey(p, n);
     float width = gWCMinCell * exp2(float(wcLevel(key)));
@@ -256,7 +256,11 @@ bool wcLookupFiltered(float3 p, float3 n, float2 random, out float3 radiance)
 #endif
     float3 t = normalize(cross(abs(n.z) < .999f ? float3(0,0,1) : float3(0,1,0), n));
     float3 offset = (t * (random.x - .5f) + cross(n,t) * (random.y - .5f)) * width;
-    if (wcLookupValid(p + offset, n, radiance)) return true;
+    return p + offset;
+}
+bool wcLookupFiltered(float3 p, float3 n, float2 random, out float3 radiance)
+{
+    if (wcLookupValid(wcJitterPosition(p, n, random), n, radiance)) return true;
     return wcLookupValid(p, n, radiance);
 }
 float3 wcClampRadiance(float3 value)

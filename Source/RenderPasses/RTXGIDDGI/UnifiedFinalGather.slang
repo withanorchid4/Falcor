@@ -107,30 +107,15 @@ float3 commonCacheConsume(float3 queryOrigin, ShadingData sd, float segmentLengt
 #endif
 #if LUMEN_WORLD_CACHE
     fgCountRay(7u);
-#if WC_NEAR_HIT || WC_ADAPTIVE
-    bool mixed;
-    uint slot = wcLookupSlot(sd.posW, sd.getOrientedFaceNormal(), mixed);
-    if (slot == WC_INVALID)
-    {
-        fgCountRay(9u);
-        return commonCacheLocal(sd, sg);
-    }
-    bool shade = mixed && segmentLength <= gWCMinCell;
-#if WC_NEAR_HIT
-    shade = shade || segmentLength <= gWCNearHitDistance;
-#endif
-    if (shade)
-    {
-        fgCountRay(8u);
-        float3 indirect = gWCIndirectLighting[slot].rgb / gWCCachePreExposure;
-        return finiteRadiance(commonCacheLocal(sd, sg) + indirect, 0u);
-    }
-    return finiteRadiance(wcLoadLighting(slot), 0u);
-#endif
 #endif
     FinalGatherCacheResult cached = commonCacheLookup(queryOrigin, sd);
 #if LUMEN_WORLD_CACHE
     if (!cached.valid) fgCountRay(9u);
+#if CACHE_INDIRECT_ONLY
+    fgCountRay(8u);
+#else
+    if (!cached.valid) return 0.f;
+#endif
 #endif
 #if KAJIYA_CACHE
     // Preserve lookup RNG independence and local NEE ordering, including on miss.
@@ -177,6 +162,60 @@ float3 comparisonHitRadiance(ShadingData sd, inout SampleGenerator sg)
     return finiteRadiance(result, 3u);
 }
 
+#if LUMEN_WORLD_CACHE && (WC_NEAR_HIT || WC_ADAPTIVE) && COMMON_CACHE_GATHER
+// The query and the cache units are shared. Only the decision to evaluate
+// direct light at B and the local BRDF differ between the two lobes.
+float3 worldCacheHitRadiance(ShadingData sd, float segmentLength, bool reflection, inout SampleGenerator sg)
+{
+    if (!sd.frontFacing && !sd.mtl.isDoubleSided()) return 0.f;
+    float3 normal = sd.getOrientedFaceNormal();
+    uint slot = WC_INVALID;
+    bool mixed = false;
+#if FG_WC_VIEW
+    if (gWCFilter != 0u) slot = wcLookupSlot(wcJitterPosition(sd.posW, normal, sampleNext2D(sg)), normal, mixed);
+#endif
+    if (slot == WC_INVALID) slot = wcLookupSlot(sd.posW, normal, mixed);
+    fgCountRay(7u);
+    if (slot == WC_INVALID) fgCountRay(9u);
+
+    // Matches DiffuseHitLightingMode. The adaptive mixed-cell correction
+    // remains a separate opt-in for ambiguous cells.
+    bool shade = gWCMixedHitCorrection && mixed && segmentLength <= gWCMinCell;
+#if WC_NEAR_HIT
+    shade = shade || gDiffuseHitLightingMode == 2u ||
+        (gDiffuseHitLightingMode == 1u && segmentLength <= gWCNearHitDistance);
+#endif
+    if (reflection) shade = gReflectionHitLighting;
+    if (!shade)
+    {
+        if (slot == WC_INVALID) return 0.f;
+        float3 cached = wcLoadLighting(slot);
+#if CACHE_INDIRECT_ONLY
+        // With indirect-only storage the auxiliary channel holds direct light.
+        cached += gWCIndirectLighting[slot].rgb / gWCCachePreExposure;
+#endif
+        return finiteRadiance(cached, 0u);
+    }
+
+    if (!reflection) fgCountRay(8u);
+    let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f));
+    let props = material.getProperties(sd);
+    float3 hit = props.emission + evaluateAnalyticDirect(sd, material, !reflection, sg, 2u);
+    if (slot != WC_INVALID)
+    {
+#if CACHE_INDIRECT_ONLY
+        hit += wcLoadLighting(slot);
+#elif FG_WC_VIEW
+        // Matched views store E/pi, so apply B's response exactly once.
+        hit += (props.diffuseReflectionAlbedo + 0.45f * props.specularReflectance) * gWCIndirectLighting[slot].rgb / gWCCachePreExposure;
+#else
+        hit += gWCIndirectLighting[slot].rgb / gWCCachePreExposure;
+#endif
+    }
+    return finiteRadiance(hit, 0u);
+}
+#endif
+
 // Returns B's outgoing radiance before A's sampled BSDF weight. Legacy native
 // SHaRC may continue a path internally; do not replace it with a raw cache lookup.
 float3 finalGatherHitRadiance(float3 queryOrigin, ShadingData sd, float3 incidentDirection,
@@ -187,7 +226,11 @@ float3 finalGatherHitRadiance(float3 queryOrigin, ShadingData sd, float3 inciden
     return comparisonHitRadiance(sd, sg);
 #else
     float3 radiance = float3(0.f);
-#if COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE || KAJIYA_CACHE || AMD_GI12_CACHE)
+#if LUMEN_WORLD_CACHE && (WC_NEAR_HIT || WC_ADAPTIVE) && COMMON_CACHE_GATHER
+        bool reflection = FG_TRADITIONAL_REFLECTIONS &&
+            (lobeType & ((uint)LobeType::SpecularReflection | (uint)LobeType::DeltaReflection)) != 0u;
+        radiance = worldCacheHitRadiance(sd, segmentLength, reflection, sg);
+#elif COMMON_CACHE_GATHER && (SHARC_CACHE || LUMEN_WORLD_CACHE || KAJIYA_CACHE || AMD_GI12_CACHE)
         radiance = commonCacheConsume(queryOrigin, sd, segmentLength, sg);
 #elif SHARC_CACHE
         radiance = sharcQueryPath(sd, segmentLength, primaryWeight, sg);

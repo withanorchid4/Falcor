@@ -1078,7 +1078,7 @@ void kjRtdgiComposite(uint2 p : SV_DispatchThreadID)
     float3 direct=gOutputColor[p].xyz;
     gOutputColor[p]=float4(direct+indirect,1.f);
 #if OUTPUT_INDIRECT
-    gOutputIndirect[p]=float4(indirect,1.f);
+    gOutputIndirect[p] += float4(indirect,0.f);
 #endif
 #if OUTPUT_GATHER_DIFFUSE
     gOutputGatherDiffuse[p]=float4(indirect,1.f);

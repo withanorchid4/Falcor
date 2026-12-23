@@ -54,6 +54,7 @@ import Scene.Material.ShadingUtils;
 import Scene.RaytracingInline;
 #endif
 import Utils.Math.MathHelpers;
+import Rendering.Materials.TexLODHelpers;
 import Utils.Geometry.GeometryHelpers;
 import Utils.Sampling.SampleGenerator;
 import Rendering.Lights.LightHelpers;
@@ -125,8 +126,14 @@ void amdGI12Count(uint slot)
 #ifndef FG_COMMON_LIGHTING
 #define FG_COMMON_LIGHTING 0
 #endif
+#ifndef FG_WC_VIEW
+#define FG_WC_VIEW 0
+#endif
 #ifndef FG_SHARED_PRIMARY
 #define FG_SHARED_PRIMARY 0
+#endif
+#ifndef FG_TRADITIONAL_REFLECTIONS
+#define FG_TRADITIONAL_REFLECTIONS 0
 #endif
 #ifndef FG_RAY_STATS
 #define FG_RAY_STATS 0
@@ -189,6 +196,11 @@ cbuffer PerFrameCB
     bool gRestirFullResolution;
     bool gGatherDiffuse;
     bool gGatherSpecular;
+    float gReflectionMaxRoughness;
+    bool gWCSpecular;
+    bool gReflectionHitLighting;
+    uint gDiffuseHitLightingMode;
+    bool gWCMixedHitCorrection;
     bool gIndirectOnly;
     bool gUseRTXDI;
     bool gShowWrcCells;
@@ -508,6 +520,43 @@ uint primaryMaterialHints()
     return gAdjustPrimaryShadingNormals ? (uint)MaterialInstanceHints::AdjustShadingNormal : 0u;
 }
 
+float reflectionFade(float roughness)
+{
+    return saturate((gReflectionMaxRoughness - roughness) / clamp(gReflectionMaxRoughness, .001f, .1f));
+}
+
+#if FG_WC_VIEW
+// Propagate the primary pixel footprint to the hit triangle, as in PathTracer
+// RayDiffs. Neighbouring screen pixels can be on another object.
+ExplicitGradientTextureSampler primaryTextureSampler(uint2 pixel)
+{
+    TriangleHit hit = HitInfo(gVBuffer[pixel]).getTriangleHit();
+    VertexData vertex = gScene.getVertexData(hit);
+    float3 d = gScene.camera.computeNonNormalizedRayDirPinhole(pixel, gFrameDim);
+    float3 dx, dy;
+    computeRayDirectionDifferentials(d, gScene.camera.data.cameraU, gScene.camera.data.cameraV, gFrameDim, dx, dy);
+    RayDiff rd = RayDiff(float3(0.f), float3(0.f), dx, dy);
+    rd = rd.propagate(vertex.posW, normalize(d), length(vertex.posW - gScene.camera.getPosition()), vertex.faceNormalW);
+    uint3 indices = gScene.getIndices(hit.instanceID, hit.primitiveIndex);
+    StaticVertexData vertices[3] = { gScene.getVertex(indices.x), gScene.getVertex(indices.y), gScene.getVertex(indices.z) };
+    float2 bx, by, uvx, uvy;
+    float3 normal, normals[3];
+    prepareRayDiffAtHitPoint(vertex, vertices, hit.getBarycentricWeights(), normalize(d),
+        gScene.getWorldMatrix(hit.instanceID), gScene.getInverseTransposeWorldMatrix(hit.instanceID),
+        rd, normal, normals, bx, by, uvx, uvy);
+    if (!all(isfinite(uvx)) || !all(isfinite(uvy))) uvx = uvy = 0.f;
+    return ExplicitGradientTextureSampler(uvx, uvy);
+}
+
+float3 roughReflectionWeight(float3 f0, float roughness, float nDotV)
+{
+    if (!gWCSpecular) return float3(0.f);
+    return approxSpecularIntegralGGX(f0, roughness * roughness, saturate(nDotV)) * (1.f - reflectionFade(roughness));
+}
+#else
+ExplicitLodTextureSampler primaryTextureSampler(uint2 pixel) { return ExplicitLodTextureSampler(0.f); }
+#endif
+
 float3 evaluateEnvironmentDirect(ShadingData sd, IMaterialInstance material, bool diffuseOnly, inout SampleGenerator sg, uint materialHints = 0u)
 {
 #if USE_ENV_LIGHT
@@ -737,15 +786,36 @@ cbuffer ScreenProbeCB { uint gScreenProbeAdaptiveCapacity; }
 // Each lobe is sampled independently, so sum the two estimates (do not average).
 // With the idTech 8 caches enabled, a diffuse gather hit first reads the
 // screen-space cache, then the world radiance cache, and only shades on a miss.
-float3 gatherReflection(ShadingData primary, uint lobes, DDGIVolumeDescGPU volume, inout SampleGenerator sg, out float hitDistance)
+float3 gatherReflection(uint2 pixel, ShadingData primary, uint lobes, DDGIVolumeDescGPU volume, inout SampleGenerator sg, out float hitDistance)
 {
     hitDistance = 0.f;
     primary.mtl.setActiveLobes(primary.mtl.getActiveLobes() & lobes);
-    let source = gScene.materials.getMaterialInstance(primary, ExplicitLodTextureSampler(0.f), primaryMaterialHints());
-    if ((source.getLobeTypes(primary) & lobes) == 0) return float3(0.f);
+    let source = gScene.materials.getMaterialInstance(primary, primaryTextureSampler(pixel), primaryMaterialHints());
     BSDFSample sample = {};
-    if (!source.sample(primary, sg, sample, true) || !any(sample.weight > 0.f)) return float3(0.f);
-    if ((sample.lobeType & lobes) == 0) return float3(0.f);
+#if FG_WC_VIEW
+    if (lobes == (uint)LobeType::DiffuseReflection)
+    {
+        // Share the cosine sample between diffuse GI and the low-frequency
+        // rough reflection. Dedicated glossy rays supply the complementary part.
+        let props = source.getProperties(primary);
+        float3 n = props.guideNormal;
+        sample.weight = props.diffuseReflectionAlbedo;
+        sample.weight += roughReflectionWeight(props.specularReflectance, props.roughness, dot(n, primary.V));
+        if (!any(sample.weight > 0.f)) return 0.f;
+        float3 t, b;
+        branchlessONB(n, t, b);
+        float pdf;
+        float3 w = sample_cosine_hemisphere_concentric(sampleNext2D(sg), pdf);
+        sample.wo = t*w.x + b*w.y + n*w.z;
+        sample.lobeType = lobes;
+    }
+    else
+#endif
+    {
+        if ((source.getLobeTypes(primary) & lobes) == 0) return float3(0.f);
+        if (!source.sample(primary, sg, sample, true) || !any(sample.weight > 0.f)) return float3(0.f);
+        if ((sample.lobeType & lobes) == 0) return float3(0.f);
+    }
     if (!all(isfinite(sample.wo)) || !all(isfinite(sample.weight)))
     {
         rejectNonFinite(0u);
@@ -759,6 +829,8 @@ float3 gatherReflection(ShadingData primary, uint lobes, DDGIVolumeDescGPU volum
     ray.TMax = FLT_MAX;
     ProbeRayPayload payload = {};
     payload.hitT = -1.f;
+    if ((sample.lobeType & ((uint)LobeType::SpecularReflection | (uint)LobeType::DeltaReflection)) != 0u)
+        fgCountRay(4u);
     TraceRay(gScene.rtAccel, RAY_FLAG_NONE, 0xff, 0, rayTypeCount, 0, ray, payload);
     // Linear world-space distance for RELAX; finite FP16 maximum denotes a miss.
     hitDistance = payload.hitT < 0.f ? 65504.f : min(payload.hitT, 65504.f);
@@ -793,7 +865,11 @@ float3 comparisonPrimarySpecular(ShadingData sd, inout SampleGenerator sg)
         result+=evaluateEmissiveDirect(glossy,material,false,sg);
         result+=evaluateEnvironmentDirect(glossy,material,false,sg,primaryMaterialHints());
     }
+    // The common-cache path traces delta lobes exclusively through the FG
+    // reflection switch. Preserve the fixed-depth comparison's direct baseline.
+#if FG_FIXED_DEPTH && !FG_TRADITIONAL_REFLECTIONS
     result+=comparisonDeltaDirect(sd,sg,4u,primaryMaterialHints());
+#endif
     return finiteRadiance(result,3u);
 }
 
@@ -835,7 +911,7 @@ void shadePixel(uint2 pixel, bool gatherOnly)
         ShadingData sd = loadTriangleSurface(hit, direction);
         surfaceDistance = length(sd.posW - origin);
         surfacePosition = sd.posW;
-        let material = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0.f), primaryMaterialHints());
+        let material = gScene.materials.getMaterialInstance(sd, primaryTextureSampler(pixel), primaryMaterialHints());
         let properties = material.getProperties(sd);
         // A positive floor prevents unstable demodulation of supported lobes;
         // absent lobes stay zero so spatial filtering cannot invent a response.
@@ -845,6 +921,9 @@ void shadePixel(uint2 pixel, bool gatherOnly)
         if ((materialLobes & ((uint)LobeType::SpecularReflection | (uint)LobeType::DeltaReflection)) != 0)
             specularReflectance = max(approxSpecularIntegralGGX(properties.specularReflectance,
                 properties.roughness * properties.roughness, saturate(dot(properties.guideNormal, sd.V))), float3(1e-4f));
+#if FG_WC_VIEW
+        diffuseReflectance += roughReflectionWeight(properties.specularReflectance, properties.roughness, dot(properties.guideNormal, sd.V));
+#endif
         if (!gatherOnly && !gIndirectOnly && !useExternalDirect && validSurface(sd))
         {
             SampleGenerator sg = SampleGenerator(pixel, gFrameCount);
@@ -852,11 +931,36 @@ void shadePixel(uint2 pixel, bool gatherOnly)
             // Only analytic lights use primary NEE in this reference estimator;
             // adding emissive/environment NEE here without MIS would double count.
             color = finiteRadiance(properties.emission, 0u) + ((gFinalGather || (AMD_GI12_NATIVE_GATHER && gEnableGI)) ?
-                evaluateAnalyticDirect(sd, material, false, sg) : evaluateDirect(sd, material, false, sg, primaryMaterialHints()));
-#if FG_SHARED_PRIMARY
-            color += comparisonPrimarySpecular(sd,sg);
+                evaluateAnalyticDirect(sd, material, FG_WC_VIEW && !gWCSpecular, sg) :
+                evaluateDirect(sd, material, FG_WC_VIEW && !gWCSpecular, sg, primaryMaterialHints()));
+#if FG_SHARED_PRIMARY && FG_WC_VIEW == 0
+            // The new ray already covers environment and emitter hits. Retain
+            // only the complementary glossy NEE weight in the fade interval.
+            float neeWeight = FG_TRADITIONAL_REFLECTIONS && gEnableGI ? 1.f - reflectionFade(properties.roughness) : 1.f;
+            if (neeWeight > 0.f) color += neeWeight * comparisonPrimarySpecular(sd,sg);
 #endif
         }
+#if FG_TRADITIONAL_REFLECTIONS
+        // UE LumenReflectionsCombine: fade dedicated rays over the last 0.1.
+        // Falcor samples the selected reflection lobes (visible GGX or delta).
+        // A separate stream leaves the diffuse estimator unchanged.
+        const uint reflectionLobes = (uint)LobeType::SpecularReflection | (uint)LobeType::DeltaReflection;
+        if (!gatherOnly && gEnableGI && (materialLobes & reflectionLobes) != 0u && validSurface(sd))
+        {
+            float fade = reflectionFade(properties.roughness);
+            if (fade > 0.f)
+            {
+                SampleGenerator reflectionSG = SampleGenerator(pixel, gFrameCount ^ 0x68bc21ebu);
+                gatheredSpecular = gatherReflection(pixel, sd, reflectionLobes, volume, reflectionSG, specularHitDistance) * (fade * gIntensity);
+#if SPLIT_HALF_GATHER || LUMEN_SCREEN_PROBE_GATHER || SCREEN_PROBE_GATHER || KAJIYA_RTDGI
+                // Pass full-rate reflections through the unfiltered input. Only
+                // diffuse lighting needs spatial reconstruction in this mode.
+                indirect = gatheredSpecular;
+                color += gatheredSpecular;
+#endif
+            }
+        }
+#endif
         if (!RESTIR_GATHER && !KAJIYA_RTDGI && !SCREEN_PROBE_GATHER && !LUMEN_SCREEN_PROBE_GATHER && gEnableGI && validSurface(sd) && (gatherOnly || !SPLIT_HALF_GATHER))
         {
             #if AMD_GI12_NATIVE_GATHER
@@ -873,11 +977,11 @@ void shadePixel(uint2 pixel, bool gatherOnly)
                 sampleNext2D(sg);
                 if (gGatherDiffuse && gatherPixel)
                 {
-                    gatheredDiffuse = gatherReflection(sd, (uint)LobeType::DiffuseReflection, volume, sg, diffuseHitDistance);
+                    gatheredDiffuse = gatherReflection(pixel, sd, (uint)LobeType::DiffuseReflection, volume, sg, diffuseHitDistance);
                     gatheredDiffuse *= gIntensity;
                 }
                 if (gGatherSpecular && gatherPixel)
-                    gatheredSpecular = gatherReflection(sd, (uint)LobeType::SpecularReflection | (uint)LobeType::DeltaReflection, volume, sg, specularHitDistance) * gIntensity;
+                    gatheredSpecular = gatherReflection(pixel, sd, (uint)LobeType::SpecularReflection | (uint)LobeType::DeltaReflection, volume, sg, specularHitDistance) * gIntensity;
                 indirect = gatheredDiffuse + gatheredSpecular;
             }
             else
@@ -898,7 +1002,7 @@ void shadePixel(uint2 pixel, bool gatherOnly)
     gOutputGatherDiffuse[pixel] = float4(gatheredDiffuse, 1.f);
 #endif
 #if OUTPUT_GATHER_SPECULAR
-    gOutputGatherSpecular[pixel] = float4(gatheredSpecular, 1.f);
+    if (!gatherOnly || !FG_TRADITIONAL_REFLECTIONS) gOutputGatherSpecular[pixel] = float4(gatheredSpecular, 1.f);
 #endif
     if (gShowWrcCells && !gatherOnly) gWrcDebugDepth[pixel] = surfaceDistance;
 #if OUTPUT_DIFFUSERADIANCEHITDIST
@@ -915,7 +1019,11 @@ void shadePixel(uint2 pixel, bool gatherOnly)
 #endif
 #if OUTPUT_UNFILTEREDCOLOR
     // Direct/emission/background and legacy probe mode bypass NRD.
-    if (!gatherOnly) gUnfilteredColor[pixel] = float4(finiteRadiance(color - gatheredDiffuse - gatheredSpecular, 3u), 1.f);
+    if (!gatherOnly)
+    {
+        float3 filteredSpecular = (FG_TRADITIONAL_REFLECTIONS && SPLIT_HALF_GATHER) ? float3(0.f) : gatheredSpecular;
+        gUnfilteredColor[pixel] = float4(finiteRadiance(color - gatheredDiffuse - filteredSpecular, 3u), 1.f);
+    }
 #endif
     if (gatherOnly) color += gOutputColor[pixel].rgb;
     gOutputColor[pixel] = float4(finiteRadiance(color, 3u), 1.f);
@@ -930,6 +1038,9 @@ void shadePixel(uint2 pixel, bool gatherOnly)
     }
 #endif
 #if OUTPUT_INDIRECT
+#if FG_TRADITIONAL_REFLECTIONS && SPLIT_HALF_GATHER
+    if (gatherOnly) indirect += gOutputIndirect[pixel].rgb;
+#endif
     gOutputIndirect[pixel] = float4(indirect, 1.f);
 #endif
 }

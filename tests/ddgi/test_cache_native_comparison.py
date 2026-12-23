@@ -1,6 +1,5 @@
 """CPU source contracts for native training + common screen consumption (no GPU)."""
 import hashlib
-import re
 import runpy
 import sys
 import types
@@ -91,24 +90,32 @@ class CacheNativeComparisonContract(unittest.TestCase):
         wc = source('LumenWorldCache.cs.slang').split('void backprop(', 1)[1]
         self.assertLess(wc.index('gWCIndirectSum[entry]'), wc.index('sample += wcClampRadiance(gWCDirect[coord])'))
         self.assertIn('if ((nextChild & kWCUnready) == 0u) nextEntry = nextChild;', wc)
-        fg = source('UnifiedFinalGather.slang').split('float3 commonCacheConsume(', 1)[1]
-        lookup, body = fg.split('if (shade)', 1)
-        self.assertIn('bool shade = mixed && segmentLength <= gWCMinCell;', lookup)
-        self.assertIn('shade = shade || segmentLength <= gWCNearHitDistance;', lookup)
-        self.assertIn('if (slot == WC_INVALID)', lookup)
-        self.assertIn('return commonCacheLocal(sd, sg);', lookup)
-        local, fallback = body.split('\n    }', 1)
-        self.assertIn('gWCIndirectLighting[slot]', local)
-        self.assertIn('commonCacheLocal(sd, sg) + indirect', local)
-        self.assertNotIn('wcLoadLighting', local)
-        self.assertIn('wcLoadLighting(slot)', fallback.split('#endif', 1)[0])
+        view = source('RTXGIDDGI.h').split('static WorldCacheView activeWorldCacheView(', 1)[1].split('\n    }', 1)[0]
+        self.assertNotIn('worldCacheNearHitCells', view)
+        self.assertNotIn('diffuseHitLighting', view)
+        fg = source('UnifiedFinalGather.slang').split('float3 worldCacheHitRadiance(', 1)[1].split('\n}', 1)[0]
+        lookup, body = fg.split('if (!shade)', 1)
+        self.assertIn('gWCMixedHitCorrection && mixed && segmentLength <= gWCMinCell', lookup)
+        self.assertIn('gDiffuseHitLightingMode == 1u && segmentLength <= gWCNearHitDistance', lookup)
+        self.assertIn('gDiffuseHitLightingMode == 2u', lookup)
+        self.assertIn('if (reflection) shade = gReflectionHitLighting;', lookup)
+        cached, local = body.split('\n    }', 1)
+        self.assertIn('if (slot == WC_INVALID) return 0.f;', cached)
+        self.assertIn('wcLoadLighting(slot)', cached)
+        self.assertNotIn('evaluateAnalyticDirect', cached)
+        self.assertIn('evaluateAnalyticDirect(sd, material, !reflection, sg, 2u)', local)
+        indirect_only, matched = local.split('#elif FG_WC_VIEW')
+        self.assertIn('#if CACHE_INDIRECT_ONLY\n        hit += wcLoadLighting(slot);', indirect_only)
+        self.assertIn('props.diffuseReflectionAlbedo + 0.45f * props.specularReflectance', matched)
+        self.assertIn('gWCIndirectLighting[slot]', matched)
+        self.assertNotIn('wcLoadLighting', matched)
 
     def test_native_update_resolve_sources_frozen(self):
-        # WC and SHaRC training now have an opt-in indirect-only branch.
-        # Pin both branches; SHaRC resolve and the SDK remain unchanged.
+        # Pin WC first-bounce sampling and the auxiliary lighting channel.
+        # SHaRC resolve and the SDK remain unchanged.
         expected = {
-            'LumenWorldCacheTrace.slang': 'ecacf279463d8e95647ffa5b2794a164eaebc8a56b9bd40b6f502a6002706977',
-            'LumenWorldCache.cs.slang': 'ad32a4a0083c06948d18f68214555e909b51dc953f2c4138612eb976e8c5f520',
+            'LumenWorldCacheTrace.slang': 'ce480689f73ad2c340ca627ad7054f69dade240c07abec180e9b0579cc8d6b98',
+            'LumenWorldCache.cs.slang': '43c0ab92a86ff6da5210cebeaa8aed5cd36bd8aede7c38863cba73ca594b71a2',
             # Host scale/budget bindings and parameter construction now have explicit
             # opt-in experiment controls, covered by test_common_cache_scale.py.
             # Keep native resolve and update transport byte-frozen below (not SDK edits).
@@ -120,8 +127,22 @@ class CacheNativeComparisonContract(unittest.TestCase):
                 if name == 'LumenWorldCache.cs.slang':
                     # Pin the full shader and the source without the near-hit-only blocks.
                     self.assertEqual(hashlib.sha256(text.encode()).hexdigest(),
-                                     '60cf926dfba48b3cad048301c867a003b626015594ba8814a21905484ecd1f43')
-                    text = re.sub(r'(?ms)^#if WC_NEAR_HIT\n.*?^#endif\n', '', text)
+                                     'e409327acd3bb2ae250dc57f176bea6d577c16d0116a70ce9be334e3ec5b967f')
+                    # WC_NEAR_HIT also wraps nested cache format branches.
+                    kept = []
+                    depth = 0
+                    for line in text.splitlines(keepends=True):
+                        if depth:
+                            if line.startswith('#if'):
+                                depth += 1
+                            elif line.startswith('#endif'):
+                                depth -= 1
+                        elif line == '#if WC_NEAR_HIT\n':
+                            depth = 1
+                        else:
+                            kept.append(line)
+                    self.assertEqual(depth, 0)
+                    text = ''.join(kept)
                 self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), digest)
         update = source('SharcTrace.slang').split('[shader("raygeneration")]', 1)[1]
         self.assertEqual(hashlib.sha256(('[shader("raygeneration")]' + update).encode()).hexdigest(),

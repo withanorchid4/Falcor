@@ -29,6 +29,44 @@ RayDesc wcUnpackRay(uint4 packed)
     return r;
 }
 #if WC_COMPUTE_STAGE
+// Bounded visible GGX normals (spherical caps), matching Lumen's first
+// GBuffer ray. The material interface exposes a single isotropic roughness.
+float3 wcReflectionDirection(float3 n, float3 incident, float roughness, float2 u)
+{
+    float3 t, b;
+    branchlessONB(n, t, b);
+    float3 v = float3(dot(-incident, t), dot(-incident, b), dot(-incident, n));
+    float alpha = roughness * roughness;
+    float3 stretched = normalize(float3(alpha * v.xy, v.z));
+    float s2 = sqr(1.f + length(v.xy));
+    float k = s2 * (1.f - sqr(alpha)) / (s2 + sqr(alpha * v.z));
+    float z = lerp(1.f, -k * stretched.z, u.y);
+    float phi = 2.f * M_PI * u.x;
+    float2 xy = sqrt(saturate(1.f - z * z)) * float2(cos(phi), sin(phi));
+    float3 h = normalize(float3(alpha * (xy + stretched.xy), max(0.f, z + stretched.z)));
+    return reflect(incident, t * h.x + b * h.y + n * h.z);
+}
+
+float3 wcFirstDirection(float3 n, float3 incident, float roughness, float3 diffuse, float3 f0, float3 u)
+{
+    // SponzaDefault uses UE's blendable GBuffer with legacy energy conservation
+    // off: specular energy is F0 and the diffuse preservation factor is 1.
+    roughness = clamp(roughness, .01f, 1.f);
+    float fade = gWCSpecular ? reflectionFade(roughness) : 0.f;
+    if (fade > 0.f)
+    {
+        float3 luminanceWeights = float3(.2126f, .7152f, .0722f);
+        float specularWeight = dot(f0, luminanceWeights);
+        float reflectionWeight = specularWeight * fade;
+        float diffuseWeight = dot(diffuse, luminanceWeights) + specularWeight * (1.f - fade);
+        // This ray only selects cache vertices. There is no first-vertex
+        // throughput or inverse selection probability in the cache update.
+        if (u.z * (reflectionWeight + diffuseWeight) < reflectionWeight)
+            return wcReflectionDirection(n, incident, roughness, u.xy);
+    }
+    return wcCosineDirection(n, u.xy);
+}
+
 float wcPointEnergyEstimate(float distanceSquared,float3 intensity)
 {
     float window=saturate(1.f-distanceSquared*distanceSquared/256.f);
@@ -87,7 +125,8 @@ void generateWorldCachePaths(uint3 dispatch : SV_DispatchThreadID)
     if (!validSurface(sd)) return;
     let material = gScene.materials.getMaterialInstance(sd,ExplicitLodTextureSampler(0.f));
     let properties = material.getProperties(sd);
-    float3 direction = wcCosineDirection(properties.guideNormal,wcRandom16(path,0u,0u).xy);
+    float3 direction = wcFirstDirection(properties.guideNormal, incident, properties.roughness,
+        properties.diffuseReflectionAlbedo, properties.specularReflectance, wcRandom16(path, 0u, 0u));
     float3 origin = wcBiasedOrigin(sd.posW,properties.guideNormal,direction,float2(.005f,.0025f));
     gWCHitRay[coord] = wcPackRay(origin,direction);
 }
@@ -127,7 +166,13 @@ void updateWorldCache()
         // Continue training new cells but never consume them as a next vertex yet.
         gWCChildEntry[coord] = (childFlags & kWCReady) != 0u ? child : (child | kWCUnready);
 #endif
+#if FG_WC_VIEW
+        // UE's World Cache treats secondary surfaces as fully rough, including
+        // metals. The camera's diffuse-only mode still sees the same cache.
+        gWCAlbedo[coord] = properties.diffuseReflectionAlbedo + 0.45f * properties.specularReflectance;
+#else
         gWCAlbedo[coord] = properties.diffuseReflectionAlbedo;
+#endif
         gWCNormal[coord] = wcPackDirection(properties.guideNormal);
         gWCEmissive[coord] = properties.emission*gWCViewPreExposure;
         gWCContinuation[coord] = float3(0.f);
@@ -272,8 +317,8 @@ void directWorldCache(uint3 dispatch : SV_DispatchThreadID)
     if(coord.x>=gWCPathDim.x || coord.y>=gWCPathDim.y*gWCMaxVertices) return;
     if (gWCSortKey[coord]==65535u) return;
 #if CACHE_INDIRECT_ONLY
-    // Only a predecessor consumes this value. Vertex zero has none.
-    if (coord.y < gWCPathDim.y) return;
+    // Vertex zero has no predecessor, but cached reflection shading needs its direct term too.
+    if (coord.y < gWCPathDim.y && !gWCSpecular) return;
 #else
     if (gWCEntry[coord]==WC_INVALID) return;
 #endif

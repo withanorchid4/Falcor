@@ -63,7 +63,9 @@ class ScreenProbeGatherContract(unittest.TestCase):
 
     def test_primary_direct_retains_specular_brdf(self):
         shader = (PASS / 'RTXGIDDGI.rt.slang').read_text()
-        self.assertIn('evaluateAnalyticDirect(sd, material, false, sg)', shader)
+        # Only the explicit World Cache diffuse view suppresses primary highlights.
+        self.assertIn('evaluateAnalyticDirect(sd, material, FG_WC_VIEW && !gWCSpecular, sg)', shader)
+        self.assertIn('evaluateDirect(sd, material, FG_WC_VIEW && !gWCSpecular, sg, primaryMaterialHints())', shader)
         self.assertNotIn('evaluateAnalyticDirect(sd, material, SCREEN_PROBE_GATHER', shader)
         self.assertNotIn('evaluateDirect(sd, material, SCREEN_PROBE_GATHER', shader)
 

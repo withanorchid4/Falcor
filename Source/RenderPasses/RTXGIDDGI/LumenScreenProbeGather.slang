@@ -595,16 +595,20 @@ void lspTemporal(uint3 id:SV_DispatchThreadID)
     if(p.valid)
     {
         ShadingData sd=loadTriangleSurface(HitInfo(gVBuffer[pixel]),primaryRayDirection(pixel));
-        let material=gScene.materials.getMaterialInstance(sd,ExplicitLodTextureSampler(0.f),primaryMaterialHints());
+        let material=gScene.materials.getMaterialInstance(sd,primaryTextureSampler(pixel),primaryMaterialHints());
         float3 albedo=material.getProperties(sd).diffuseReflectionAlbedo;
         float3 aoFactor=1.f;
         if(gLspAOEnabled) aoFactor=lspAOMultiBounce(min(albedo,.5f),saturate(ao.w));
         indirect=result*aoFactor*albedo*gIntensity;
+#if FG_WC_VIEW
+        let props = material.getProperties(sd);
+        indirect += result * roughReflectionWeight(props.specularReflectance, props.roughness, dot(props.guideNormal, sd.V)) * gIntensity;
+#endif
     }
     indirect=finiteRadiance(indirect,3u);
     gOutputColor[pixel]=float4(gOutputColor[pixel].rgb+indirect,1.f);
 #if OUTPUT_INDIRECT
-    gOutputIndirect[pixel]=float4(indirect,1.f);
+    gOutputIndirect[pixel] += float4(indirect,0.f);
 #endif
 #if OUTPUT_GATHER_DIFFUSE
     gOutputGatherDiffuse[pixel]=float4(indirect,1.f);

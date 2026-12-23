@@ -200,7 +200,7 @@ void screenProbeResolve()
     else InterlockedAdd(gScreenProbeCounters[2], 1u);
     gOutputColor[pixel] = float4(finiteRadiance(gOutputColor[pixel].rgb + indirect, 3u), 1.f);
 #if OUTPUT_INDIRECT
-    gOutputIndirect[pixel] = float4(indirect, 1.f);
+    gOutputIndirect[pixel] += float4(indirect, 0.f);
 #endif
 #if OUTPUT_GATHER_DIFFUSE
     gOutputGatherDiffuse[pixel] = float4(indirect, 1.f);

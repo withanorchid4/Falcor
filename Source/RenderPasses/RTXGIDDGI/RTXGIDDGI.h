@@ -7,6 +7,7 @@
 #include "Rendering/Lights/EnvMapSampler.h"
 #include <random>
 #include <map>
+#include <optional>
 #include "Utils/Algorithm/PrefixSum.h"
 
 using namespace Falcor;
@@ -53,6 +54,8 @@ public:
 
 private:
     enum class FinalGatherMode : uint32_t { Traditional = 0, KajiyaRTDGI = 1, ScreenProbeGather = 2, LumenScreenProbeGather = 3 };
+    enum class WorldCacheView : uint32_t { Default, DiffuseOnly, Reflections };
+    enum class DiffuseHitLightingMode : uint32_t { CacheOnly, NearHitLighting, AlwaysHitLighting };
     enum class GatherLightingMode : uint32_t { CommonCache, FixedDepth, KajiyaNative };
     uint64_t mGatherMethodEpoch = 0;
     struct GatherPreferences
@@ -104,15 +107,16 @@ private:
         bool update = true;
         bool enableGI = true;
         bool worldCache = false;
+        WorldCacheView worldCacheView = WorldCacheView::Default;
         bool hashCacheDebugView = false;
-        bool cacheIndirectOnly = false; // WC/SHaRC: shade local emission and direct light at the FG hit.
+        bool cacheIndirectOnly = false; // Main WC/SHaRC storage omits local emission and direct light.
         bool worldCacheAdaptiveLOD = false;
         float worldCacheMixedVariance = 0.20f; // Shade unresolved high-variance hits within one finest cell. Zero keeps pure LOD.
         uint32_t worldCacheAdaptiveLevels = 5;
         float worldCacheAdaptiveMinCell = 0.016f;
         float worldCacheDirectVariance = 0.035f;
         float worldCacheNormalVariance = 0.04f;
-        float worldCacheNearHitCells = 0.f; // Full WC only: locally shade hits within N finest cells.
+        float worldCacheNearHitCells = 0.f; // Distance from the primary surface, in finest cell widths.
         bool amdGI12 = false; // Native AMD GI-1.2 updater and screen-probe interpolation.
         bool amdGI12NativeGather = true; // False explicitly selects shared FG comparison.
         bool amdGI12Resampling = false, amdGI12Multibounce = true, amdGI12Feedback = false;
@@ -177,7 +181,10 @@ private:
         uint32_t restirMaxAge = 0; // Optional sample-age limit; disabled to preserve the static gather baseline.
         uint32_t restirHistoryLength = 20; // Effective candidate count, including the fresh candidate.
         bool gatherDiffuse = true;
-        bool gatherSpecular = true;
+        bool gatherSpecular = true; // Legacy lobe at gather resolution.
+        bool traditionalReflections = false; // Historical property name. Shared full-resolution reflection for all four gathers.
+        std::optional<bool> reflectionHitLighting; // Unset preserves the active World Cache preset.
+        float reflectionMaxRoughness = .4f;
         bool showProbes = false;
         bool indirectOnly = false;
         bool useRTXDI = true;
@@ -208,10 +215,48 @@ private:
         return o.worldCacheAdaptiveLOD && o.worldCache && !o.sharc && !o.kajiya && !o.amdGI12 &&
             !o.cacheIndirectOnly && !o.worldCacheSplitView && o.gatherLightingMode != GatherLightingMode::FixedDepth;
     }
-    static bool useNearHitLighting(const Options& o)
+    // The matched view needs the native full cache and a separate incident-light buffer.
+    // Keep the preference dormant on other backends and incompatible experiment modes.
+    static WorldCacheView activeWorldCacheView(const Options& o)
     {
+        return o.worldCache && !o.sharc && !o.kajiya && !o.amdGI12 && !o.cacheIndirectOnly &&
+            !o.worldCacheAdaptiveLOD && !o.worldCacheSplitView &&
+            o.finalGather && !o.restirGather && !o.kajiyaRTDGI && !o.screenProbeGather && o.gatherLightingMode == GatherLightingMode::CommonCache
+            ? o.worldCacheView : WorldCacheView::Default;
+    }
+    bool usesFullResolutionReflections() const
+    {
+        return mOptions.finalGather && mOptions.traditionalReflections && !restirActive();
+    }
+    static bool hasWorldCacheReflections(const Options& o)
+    {
+        return o.worldCache && !o.sharc && !o.kajiya && !o.amdGI12 && o.finalGather && !o.restirGather &&
+            o.traditionalReflections && o.gatherLightingMode == GatherLightingMode::CommonCache;
+    }
+    static bool reflectionHitLighting(const Options& o)
+    {
+        return o.reflectionHitLighting.value_or(o.cacheIndirectOnly || activeWorldCacheView(o) != WorldCacheView::Default);
+    }
+    static DiffuseHitLightingMode diffuseHitLighting(const Options& o)
+    {
+        return o.cacheIndirectOnly ? DiffuseHitLightingMode::AlwaysHitLighting :
+            o.worldCacheNearHitCells > 0.f ? DiffuseHitLightingMode::NearHitLighting : DiffuseHitLightingMode::CacheOnly;
+    }
+    static bool useMixedHitCorrection(const Options& o)
+    {
+        // Preserve adaptive-LOD experiments unless a diffuse policy was explicitly selected.
+        return useAdaptiveLOD(o) && o.worldCacheMixedVariance > 0.f;
+    }
+    static bool needsWorldCacheAuxLighting(const Options& o)
+    {
+        // Keep both lighting representations warm across a reflection shading toggle.
+        if (activeWorldCacheView(o) != WorldCacheView::Default || hasWorldCacheReflections(o)) return true;
+        // Indirect-only storage needs auxiliary direct light for cache reads.
+        // Full storage needs auxiliary indirect light for locally shaded hits.
+        const auto mode = diffuseHitLighting(o);
         return o.worldCache && !o.sharc && !o.kajiya && !o.amdGI12 && o.commonCacheGather &&
-            !o.cacheIndirectOnly && o.worldCacheNearHitCells > 0.f && o.gatherLightingMode != GatherLightingMode::FixedDepth;
+            o.gatherLightingMode == GatherLightingMode::CommonCache &&
+            (o.cacheIndirectOnly ? mode != DiffuseHitLightingMode::AlwaysHitLighting : mode != DiffuseHitLightingMode::CacheOnly);
     }
     bool renderFinalGatherModeUI(Gui::Widgets& gather, Properties& properties);
     struct RayProgram

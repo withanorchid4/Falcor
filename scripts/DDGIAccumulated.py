@@ -8,6 +8,9 @@ def render_graph_DDGIAccumulated(mode='full', interactive=False, world_cache=Fal
     g.addPass(createPass('GBufferRT',{'samplePattern':'Center','useAlphaTest':True,'useDOF':False}),'Visibility')
     g.addPass(createPass('RTXGIDDGI',{'finalGather':mode!='ddgi',
         'halfResolutionGather':mode=='half' or (interactive and mode=='ddgi'),
+        # Interactive Traditional FG exposes its own full-resolution reflection switch.
+        # Preserve the original specular estimator in offline comparisons.
+        'gatherSpecular':not interactive,
         'restirGather':False,'useRTXDI':False,'worldCache':world_cache}),name)
     for c in ['vbuffer','viewW','mvec']:g.addEdge('Visibility.'+c,name+'.'+c)
     output=name+'.color'

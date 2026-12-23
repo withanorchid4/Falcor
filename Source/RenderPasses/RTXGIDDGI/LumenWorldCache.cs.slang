@@ -2,6 +2,9 @@
 #ifndef CACHE_INDIRECT_ONLY
 #define CACHE_INDIRECT_ONLY 0
 #endif
+#ifndef WC_STORE_INCIDENT
+#define WC_STORE_INCIDENT 0
+#endif
 #if !WC_SPLIT_VIEW
 int3 wcCellOffset(uint key, uint3 origin)
 {
@@ -267,11 +270,22 @@ void backprop(uint3 id : SV_DispatchThreadID)
 #endif
             }
         }
-        float3 indirect = gWCAlbedo[coord] * wcClampRadiance(incoming);
+        float3 incident = wcClampRadiance(incoming);
+        float3 indirect = gWCAlbedo[coord] * incident;
         float3 sample = indirect;
 #if WC_NEAR_HIT
-        // Save the indirect component before adding this vertex's local lighting.
-        uint3 q = uint3(max(sample * 1000.f + .5f, float3(0.f)));
+        // The auxiliary channel complements the main one. An indirect-only main
+        // cache needs the direct term for reflections without local shading.
+#if CACHE_INDIRECT_ONLY
+        float3 secondary = wcClampRadiance(gWCDirect[coord]);
+#elif WC_STORE_INCIDENT
+        // UE hit lighting applies the actual hit material after lookup.
+        float3 secondary = incident;
+#else
+        // Legacy near hits use outgoing diffuse radiance, including the cached albedo.
+        float3 secondary = sample;
+#endif
+        uint3 q = uint3(max(secondary * 1000.f + .5f, float3(0.f)));
         if (q.x != 0u) InterlockedAdd(gWCIndirectSum[entry].x, q.x);
         if (q.y != 0u) InterlockedAdd(gWCIndirectSum[entry].y, q.y);
         if (q.z != 0u) InterlockedAdd(gWCIndirectSum[entry].z, q.z);

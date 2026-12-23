@@ -1,0 +1,29 @@
+# Four metal strips, an all-diffuse control, and an emitter behind the camera.
+from falcor import *
+def panel(name, x, z, width, height, material, angle=90):
+    node = sceneBuilder.addNode(name, Transform(translation=float3(x,0,z),
+        scaling=float3(width,1,height),rotationEulerDeg=float3(angle,0,0)))
+    sceneBuilder.addMeshInstance(node, sceneBuilder.addTriangleMesh(TriangleMesh.createQuad(),material))
+
+for index, roughness in enumerate([0., .2, .35, .65]):
+    metal = StandardMaterial("Metal"+str(index))
+    metal.baseColor = float4(.9,.9,.9,1)
+    metal.metallic = 1.
+    metal.roughness = roughness
+    panel(metal.name, index-2, 0, .94, 2.6, metal)
+white = PBRTDiffuseMaterial("Lambert")
+white.baseColor = float4(.6,.6,.6,1)
+panel("Diffuse",2,0,.94,2.6,white)
+light = StandardMaterial("Emitter")
+light.emissiveColor = float3(2.,.6,.15)
+light.emissiveFactor = 1.
+light.roughness = .95
+panel("Light",0,6,40,32,light,-90)
+camera = Camera("Camera")
+camera.position = float3(0,0,5)
+camera.target = float3(0,0,0)
+camera.up = float3(0,1,0)
+camera.frameHeight = 24
+camera.focalLength = 32
+sceneBuilder.addCamera(camera)
+sceneBuilder.selectedCamera = camera
